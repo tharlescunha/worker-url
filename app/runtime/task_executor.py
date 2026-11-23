@@ -31,6 +31,7 @@ from app.runtime import cleanup as process_cleanup
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
+from app.runtime.output_encoding import ROBOT_OUTPUT_ERRORS, decode_robot_line
 from app.runtime.screenshot_reporter import acquire_screenshots, release_screenshots
 from app.runtime.services import describe_session, is_input_desktop_available
 from app.runtime.task_client import TaskApiClient
@@ -299,7 +300,9 @@ def execute_task(
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            # surrogateescape guarda os bytes que não são UTF-8 (acentos do console do Windows em cp1252) e o
+            # _reader_thread os recupera; com "replace" eles viravam "�". Ver app/runtime/output_encoding.py.
+            errors=ROBOT_OUTPUT_ERRORS,
             env=env,
             shell=False,
             bufsize=1,
@@ -1765,7 +1768,7 @@ def _reader_thread(pipe, output_queue: queue.Queue, stream_name: str) -> None:
     try:
         for line in iter(pipe.readline, ""):
             if line:
-                output_queue.put((stream_name, line.rstrip()))
+                output_queue.put((stream_name, decode_robot_line(line).rstrip()))
     finally:
         try:
             pipe.close()
