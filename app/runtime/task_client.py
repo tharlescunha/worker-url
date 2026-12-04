@@ -16,6 +16,7 @@ CLAIM_TASK_PATH = "/api/v1/worker/tasks/{task_id}/claim"
 STATUS_TASK_PATH = "/api/v1/worker/tasks/{task_id}/status"
 FINISH_TASK_PATH = "/api/v1/worker/tasks/{task_id}/finish"
 LOG_TASK_PATH = "/api/v1/worker/tasks/{task_id}/logs"
+LOG_BATCH_TASK_PATH = "/api/v1/worker/tasks/{task_id}/logs/batch"
 ERROR_TASK_PATH = "/api/v1/worker/tasks/{task_id}/errors"
 CREDENTIAL_ALERT_TASK_PATH = "/api/v1/worker/tasks/{task_id}/credential-alert"
 TELEMETRY_TASK_PATH = "/api/v1/worker/tasks/{task_id}/telemetry"
@@ -231,6 +232,15 @@ class TaskApiClient:
 
         return self.client.post(
             LOG_TASK_PATH.format(task_id=task_id),
+            payload,
+        )
+
+    def send_logs_batch(self, task_id: int, lines: list[dict]) -> dict:
+        """Várias linhas numa chamada só. Backend antigo responde 404/405: quem chama volta a mandar uma por uma."""
+        payload = self._auth_payload()
+        payload["lines"] = lines
+        return self.client.post(
+            LOG_BATCH_TASK_PATH.format(task_id=task_id),
             payload,
         )
 

@@ -59,6 +59,9 @@ TASK_STATUS_FORCED_STOP = "forced_stop"
 
 ASYNC_LOG_QUEUE_MAX_SIZE = 2000
 ASYNC_LOG_SHUTDOWN_TIMEOUT_SECONDS = 5
+# Linhas por chamada de envio (o backend aceita até 500). Enquanto uma chamada está em andamento as novas linhas se
+# acumulam na fila e a próxima chamada leva todas, então não há espera artificial.
+ASYNC_LOG_BATCH_MAX_LINES = 100
 STOP_STATUS_CHECK_INTERVAL_SECONDS = 5
 RESULT_JSON_MAX_BYTES = 1024 * 1024
 MAX_CAPTURED_OUTPUT_LINES = 1000
@@ -1790,6 +1793,8 @@ class AsyncTaskLogSender:
         self.stop_event = threading.Event()
         self.dropped_count = 0
         self.failed_count = 0
+        # Backend antigo (sem a rota de lote) responde 404/405: passa a mandar uma linha por chamada, como antes.
+        self.batch_supported = True
         self.thread = threading.Thread(
             target=self._run,
             daemon=True,
@@ -1814,6 +1819,7 @@ class AsyncTaskLogSender:
                     "message": message,
                     "error_type": error_type,
                     "sequence_number": sequence_number,
+                    "logged_at": datetime.now(UTC).isoformat(),
                 }
             )
         except queue.Full:
@@ -1847,10 +1853,45 @@ class AsyncTaskLogSender:
     def _run(self) -> None:
         while not self.stop_event.is_set() or not self.queue.empty():
             try:
-                item = self.queue.get(timeout=0.2)
+                first = self.queue.get(timeout=0.2)
             except queue.Empty:
                 continue
 
+            batch = [first]
+            while len(batch) < ASYNC_LOG_BATCH_MAX_LINES:
+                try:
+                    batch.append(self.queue.get_nowait())
+                except queue.Empty:
+                    break
+
+            try:
+                self._send(batch)
+            except Exception:
+                self.failed_count += len(batch)
+            finally:
+                for _ in batch:
+                    self.queue.task_done()
+
+    def _send(self, batch: list[dict]) -> None:
+        """Manda o lote numa chamada; se o backend não conhece a rota, manda linha por linha (como antes)."""
+        if self.batch_supported and not hasattr(self.api, "send_logs_batch"):
+            self.batch_supported = False
+        if self.batch_supported:
+            try:
+                self.api.send_logs_batch(self.task_id, batch)
+                return
+            except Exception as exc:  # noqa: BLE001
+                text = str(exc)
+                if "HTTP 404" in text or "HTTP 405" in text:
+                    self.batch_supported = False
+                    self.logger.info(
+                        "Backend sem envio de logs em lote; usando uma linha por chamada | task_id=%s", self.task_id
+                    )
+                elif "HTTP 422" not in text:
+                    raise
+                # 422: algum campo do lote não passou na validação; reenvia linha por linha para não perder nada.
+
+        for item in batch:
             try:
                 self.api.send_log(
                     task_id=self.task_id,
@@ -1861,8 +1902,6 @@ class AsyncTaskLogSender:
                 )
             except Exception:
                 self.failed_count += 1
-            finally:
-                self.queue.task_done()
 
 def _resolve_inactivity_timeout(task_data: dict) -> int:
     """Limite de silêncio da task; sem valor (ou <= 0) usa o padrão do orquestrador."""
