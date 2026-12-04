@@ -12,6 +12,7 @@ from app.core.config_models import BotRegistryItem
 from app.core.constants import BOTS_DIR, VENVS_DIR
 from app.core.exceptions import BotInstallError
 from app.core.log_masking import mask_url_credentials
+from app.core.paths import resolve_inside
 from app.sync.maestro_install import ensure_maestro_in_venv
 
 
@@ -508,7 +509,10 @@ def _install_requirements(
     bot_label: str = "bot",
 ) -> str | None:
     requirements_name = (bot.requirements_file or "requirements.txt").strip()
-    requirements_path = bot_dir / requirements_name
+    try:
+        requirements_path = resolve_inside(bot_dir, requirements_name, "Requirements do bot")
+    except ValueError as exc:
+        raise BotInstallError(f"Bot {bot.bot_id}: {exc}") from exc
 
     if not requirements_path.exists():
         _notify(

@@ -61,3 +61,19 @@ def ensure_bots_dir() -> Path:
 def ensure_venvs_dir() -> Path:
     VENVS_DIR.mkdir(parents=True, exist_ok=True)
     return VENVS_DIR
+
+
+def resolve_inside(base: Path, relative: str, what: str = "caminho") -> Path:
+    """Junta ``relative`` a ``base`` e garante que o resultado fica dentro de ``base``.
+
+    O backend indica o entrypoint e o requirements de cada robô. Um valor com ``..`` ou caminho absoluto faria o
+    worker executar (ou instalar) um arquivo fora da pasta do robô. Caminho normal (``main.py``, ``src/main.py``)
+    não muda em nada; só o que escapa da pasta é recusado.
+    """
+    base_resolved = Path(base).resolve()
+    candidate = (base_resolved / relative).resolve()
+    try:
+        candidate.relative_to(base_resolved)
+    except ValueError:
+        raise ValueError(f"{what} fora da pasta do robô: {relative}") from None
+    return candidate

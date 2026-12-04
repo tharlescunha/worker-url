@@ -27,6 +27,7 @@ from app.core.constants import (
 )
 from app.core.http_client import HttpClient
 from app.core.json_store import load_model, save_model
+from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
@@ -206,7 +207,11 @@ def execute_task(
         bot_running.__enter__()
 
         python_exe = Path(bot.venv_path) / "Scripts" / "python.exe"
-        entrypoint = Path(bot.local_path) / (bot.entrypoint or "main.py")
+        # O entrypoint vem do backend: só roda se ficar dentro da pasta do robô (nada de "..\..\x.py" nem caminho absoluto).
+        try:
+            entrypoint = resolve_inside(Path(bot.local_path), bot.entrypoint or "main.py", "Entrypoint do bot")
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
 
         if not python_exe.exists():
             raise RuntimeError(f"Python da venv não encontrado: {python_exe}")
