@@ -1877,19 +1877,29 @@ class AsyncTaskLogSender:
         if self.batch_supported and not hasattr(self.api, "send_logs_batch"):
             self.batch_supported = False
         if self.batch_supported:
-            try:
-                self.api.send_logs_batch(self.task_id, batch)
-                return
-            except Exception as exc:  # noqa: BLE001
-                text = str(exc)
-                if "HTTP 404" in text or "HTTP 405" in text:
-                    self.batch_supported = False
-                    self.logger.info(
-                        "Backend sem envio de logs em lote; usando uma linha por chamada | task_id=%s", self.task_id
-                    )
-                elif "HTTP 422" not in text:
-                    raise
-                # 422: algum campo do lote não passou na validação; reenvia linha por linha para não perder nada.
+            last_error: Exception | None = None
+            for attempt in range(3):
+                try:
+                    self.api.send_logs_batch(self.task_id, batch)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    text = str(exc)
+                    if "HTTP 404" in text or "HTTP 405" in text:
+                        self.batch_supported = False
+                        self.logger.info(
+                            "Backend sem envio de logs em lote; usando uma linha por chamada | task_id=%s", self.task_id
+                        )
+                        last_error = None
+                        break
+                    if "HTTP 422" in text:
+                        # Algum campo do lote não passou na validação; reenvia linha por linha para não perder nada.
+                        last_error = None
+                        break
+                    last_error = exc  # falha de rede ou do servidor: tenta o mesmo lote de novo
+                    if attempt < 2:
+                        time.sleep(1.0 + attempt)
+            if last_error is not None:
+                raise last_error
 
         for item in batch:
             try:
