@@ -29,7 +29,7 @@ from app.core.http_client import HttpClient
 from app.core.json_store import load_model, save_model
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
-from app.runtime import robot_guard
+from app.runtime import robot_guard, screen_check
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -193,6 +193,14 @@ def execute_task(
             bot = _resolve_bot_for_task(task_data)
 
         _warn_if_foreground_session_unavailable(
+            execution_mode=execution_mode,
+            api=api,
+            task_id=task_id,
+            logger=logger,
+            events=events,
+        )
+
+        _check_foreground_screen(
             execution_mode=execution_mode,
             api=api,
             task_id=task_id,
@@ -1009,6 +1017,44 @@ def _warn_if_foreground_session_unavailable(
         )
 
     if BLOCK_FOREGROUND_WHEN_SESSION_LOCKED:
+        raise RuntimeError(message)
+
+
+def _check_foreground_screen(
+    *,
+    execution_mode: str,
+    api: TaskApiClient,
+    task_id: int,
+    logger,
+    events: EventReporter | None,
+    info_reader=None,
+    config: dict | None = None,
+) -> None:
+    """M3: registra a tela (resolução e escala) no log da task foreground; avisa se divergir do que a máquina declarou
+    e só falha a task se `block` estiver ligado. Qualquer falha técnica aqui é ignorada."""
+    if execution_mode != EXECUTION_MODE_FOREGROUND:
+        return
+    try:
+        info = (info_reader or screen_check.read_screen_info)()
+        if info is None:
+            return
+        config = config if config is not None else screen_check.load_config()
+        problems = screen_check.find_problems(config, info)
+        if not problems:
+            _send_worker_task_log(api, task_id, logger, f"Tela da máquina: {info.describe()}.")
+            return
+        message = "A tela da máquina não bate com o esperado: " + "; ".join(problems) + ". Robôs por imagem podem falhar."
+        _send_worker_task_log(api, task_id, logger, message, level=LOG_LEVEL_WARNING)
+        if events is not None:
+            events.report(
+                RUNTIME_EVENT_TYPE_FOREGROUND_SESSION, message, reason="screen_mismatch", task_id=task_id,
+                execution_mode=execution_mode,
+            )
+        blocking = bool(config.get("block"))
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha ao checar a tela (ignorada) | task_id=%s", task_id)
+        return
+    if blocking:
         raise RuntimeError(message)
 
 
