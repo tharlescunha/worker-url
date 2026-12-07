@@ -584,8 +584,10 @@ def execute_task(
         )
 
     except Exception as exc:
-        message = f"Erro ao executar task: {exc}"
-        stacktrace = traceback.format_exc()
+        from app.core.log_masking import mask_url_credentials
+
+        message = mask_url_credentials(f"Erro ao executar task: {exc}")
+        stacktrace = mask_url_credentials(traceback.format_exc())
 
         telemetry = None
         if telemetry_collector is not None:
