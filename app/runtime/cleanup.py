@@ -181,8 +181,70 @@ def load_rules(logger=None) -> list[CleanupRule]:
     return rules
 
 
+SESSION_ISOLATION_FILE = CONFIG_DIR / "session_isolation.json"
+
+
+def session_isolation_enabled(path=None) -> bool:
+    """M5: com `{"enabled": true}` em config/session_isolation.json a limpeza só mexe nos processos do usuário desta
+    sessão do Windows (várias sessões na mesma máquina, um worker em cada). Desligado por padrão: criado desligado.
+    Qualquer problema na leitura = desligado (comportamento de sempre)."""
+    path = path or SESSION_ISOLATION_FILE
+    try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "_ajuda": "enabled=true limita a limpeza de processos ao usuário desta sessão do Windows. "
+                        "Ligar só nas máquinas com várias sessões simultâneas (um worker por sessão).",
+                        "enabled": False,
+                    },
+                    indent=4,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            return False
+        return json.loads(path.read_text(encoding="utf-8")).get("enabled") is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def kill_image_in_my_session(image_name: str) -> bool:
+    """Como kill_image, mas só processos do mesmo usuário do Windows deste worker (e filhos deles)."""
+    import fnmatch
+
+    import psutil
+
+    me = psutil.Process().username()
+    pattern = image_name.lower()
+    victims = []
+    for proc in psutil.process_iter(["name", "username"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if fnmatch.fnmatch(name, pattern) and proc.info.get("username") == me:
+                victims.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    killed = False
+    for proc in victims:
+        try:
+            for child in proc.children(recursive=True):
+                try:
+                    child.kill()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            proc.kill()
+            killed = True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return killed
+
+
 def kill_image(image_name: str) -> bool:
     """Encerra os processos com esse nome (aceita curinga) e seus filhos. True se matou algum."""
+    if session_isolation_enabled():
+        return kill_image_in_my_session(image_name)
     result = subprocess.run(
         ["taskkill", "/F", "/T", "/IM", image_name],
         capture_output=True,
