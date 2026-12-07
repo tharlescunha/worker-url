@@ -126,6 +126,32 @@ def release_robot(pid: int) -> None:
         logger.debug("Falha ao liberar o robô no guarda", exc_info=True)
 
 
+def cleanup_stale_task_files(log=None, directory: Path | None = None, min_age_seconds: float = 600.0) -> int:
+    """SG2: na partida, apaga os arquivos temporários de tasks de uma execução anterior (task_N.json guarda parâmetros e
+    credenciais em texto). Chamar DEPOIS de encerrar os robôs órfãos. Só apaga o que tem mais de `min_age_seconds`. Nunca levanta."""
+    import time
+
+    from app.core.constants import TMP_DIR
+
+    log = log or logger
+    removed = 0
+    try:
+        folder = directory or TMP_DIR
+        now = time.time()
+        for path in folder.glob("task_*"):
+            try:
+                if path.is_file() and now - path.stat().st_mtime >= min_age_seconds:
+                    path.unlink()
+                    removed += 1
+            except Exception:  # noqa: BLE001
+                continue
+        if removed:
+            log.info("Arquivos temporários de tasks antigas apagados na partida | quantidade=%s", removed)
+    except Exception:  # noqa: BLE001
+        log.debug("Falha na limpeza de arquivos temporários de tasks", exc_info=True)
+    return removed
+
+
 # ---------------------------------------------------------------------------------------------------- órfãos na partida
 def _read_robots(path: Path = ROBOTS_FILE) -> dict[str, float]:
     try:

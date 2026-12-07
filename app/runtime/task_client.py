@@ -8,6 +8,7 @@ from typing import Callable
 
 from app.core.constants import LOGS_DIR, RUNTIME_EVENT_PATH
 from app.core.exceptions import ForbiddenError
+from app.runtime import outbox
 from app.core.http_client import HttpClient
 
 
@@ -198,14 +199,30 @@ class TaskApiClient:
         if result_json is not None:
             payload["result_json"] = result_json
 
-        return self._with_retry(
-            lambda: self.client.post(
-                FINISH_TASK_PATH.format(task_id=task_id),
-                payload,
-            ),
-            operation_name="finish_task",
-            task_id=task_id,
-        )
+        try:
+            return self._with_retry(
+                lambda: self.client.post(
+                    FINISH_TASK_PATH.format(task_id=task_id),
+                    payload,
+                ),
+                operation_name="finish_task",
+                task_id=task_id,
+            )
+        except Exception as exc:
+            # AU2: o robô já terminou; falha de rede não pode virar erro da task. Guarda e reenvia nos próximos batimentos.
+            if outbox.enabled() and outbox.should_queue(exc) and outbox.enqueue(task_id, payload):
+                return {"ok": True, "queued": True}
+            raise
+
+    def flush_outbox(self) -> int:
+        """Reenvia os fins de task guardados (chamado pelo batimento)."""
+
+        def _send(task_id: int, saved: dict) -> None:
+            body = self._auth_payload()
+            body.update(saved)
+            self.client.post(FINISH_TASK_PATH.format(task_id=task_id), body)
+
+        return outbox.flush(_send)
 
     def send_log(
         self,
@@ -421,9 +438,12 @@ class TaskApiClient:
         worker_commit: str | None = None,
         worker_version: str | None = None,
         update_ack: str | None = None,
+        health: dict | None = None,
     ) -> dict:
         payload = self._auth_payload()
         payload["ip"] = ip
+        if health:
+            payload.update({k: v for k, v in health.items() if v is not None})
         payload["running_tasks"] = running_tasks
         if os_user:
             payload["os_user"] = os_user

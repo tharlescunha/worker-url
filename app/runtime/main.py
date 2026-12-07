@@ -291,6 +291,7 @@ def main() -> int:
         from app.runtime import robot_guard
 
         robot_guard.kill_orphan_robots(logger)
+        robot_guard.cleanup_stale_task_files(logger)
     except Exception:
         logger.exception("Falha na limpeza de robôs órfãos na partida")
 

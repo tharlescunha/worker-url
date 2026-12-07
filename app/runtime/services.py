@@ -12,7 +12,7 @@ from app.core.constants import (
     PULSE_FILE,
     PULSE_WRITE_INTERVAL_SECONDS,
 )
-from app.runtime import self_update, token_rotation
+from app.runtime import machine_health, self_update, token_rotation
 from app.runtime.task_client import TaskApiClient
 
 _DESKTOP_SWITCHDESKTOP = 0x0100
@@ -109,7 +109,12 @@ class HeartbeatThread(threading.Thread):
                     worker_commit=self_update.current_commit(),
                     worker_version=self_update.display_version(),
                     update_ack=self_update.handled_id(),
+                    health=machine_health.snapshot(),
                 )
+                try:
+                    self.api.flush_outbox()
+                except Exception:
+                    pass
                 self_update.on_heartbeat_response(response)
                 token_rotation.on_heartbeat_response(response)
                 if self._consecutive_failures:
