@@ -79,6 +79,17 @@ class RotateTests(Base):
         self.assertFalse(tr.rotate_if_idle(self.client, runner, 0))  # espera antes de tentar de novo
         self.client.post.assert_not_called()
 
+    def test_resposta_perdida_com_servidor_ja_trocado_e_confirmada_na_hora(self):
+        runner = _runner()
+        tr.on_heartbeat_response({"rotate_token": True})
+        self.client.post.side_effect = [RuntimeError("resposta perdida"), {"ok": True, "already_rotated": True}]
+        self.assertTrue(tr.rotate_if_idle(self.client, runner, 0))  # confirmou com o token novo: sai para reabrir
+        novo = runner.runner_token
+        self.assertNotEqual(novo, "atual-123")
+        self.assertEqual(self._disk()["runner_token"], novo)
+        segunda = self.client.post.call_args_list[1][0][1]
+        self.assertEqual((segunda["token"], segunda["new_token"]), (novo, novo))
+
     def test_unsupervised_worker_ignores_the_request(self):
         tr.on_heartbeat_response({"rotate_token": True})
         with mock.patch.object(tr.self_update, "under_supervisor", return_value=False):

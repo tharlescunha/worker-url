@@ -59,6 +59,23 @@ def _promote(runner, new_token: str) -> None:
         raise
 
 
+def _reconcile(client, runner, log=logger) -> bool:
+    """Falha no meio da troca: se o servidor já passou a aceitar o token novo, sai para reabrir com ele. Nunca levanta."""
+    try:
+        pending = getattr(runner, "runner_token_next", None)
+        if not pending:
+            return False
+        _post(client, runner.uuid, pending, pending)  # só passa se o servidor já trocou (idempotente)
+        try:
+            _promote(runner, pending)
+        except Exception:  # noqa: BLE001
+            pass  # disco recusou: o token novo segue guardado como `next` e a partida seguinte conclui
+        log.warning("Troca de token confirmada no servidor após falha na resposta. Saindo para reabrir com o token novo.")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rotate_if_idle(client, runner, active_tasks: int, log=logger) -> bool:
     """True se o token foi trocado e o worker deve sair agora para reabrir com o novo. Nunca levanta."""
     global _next_attempt, _warned_unsupervised
@@ -83,6 +100,9 @@ def rotate_if_idle(client, runner, active_tasks: int, log=logger) -> bool:
     except Exception as exc:  # noqa: BLE001
         _next_attempt = time.monotonic() + RETRY_AFTER_FAILURE_SECONDS
         log.warning("Não foi possível trocar o token da máquina agora (nova tentativa em %s min): %s", RETRY_AFTER_FAILURE_SECONDS // 60, exc)
+        # A resposta pode ter se perdido com o servidor já trocado (o token antigo vale só 15 min): confirma com o token novo.
+        if _reconcile(client, runner, log):
+            return True
         return False
 
 
