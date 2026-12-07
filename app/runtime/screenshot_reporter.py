@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import threading
 import time
 from io import BytesIO
@@ -9,6 +10,7 @@ import mss
 from PIL import Image
 
 from app.core.constants import SCREENSHOT_INTERVAL_SECONDS
+from app.runtime import auto_recovery
 from app.runtime.task_client import TaskApiClient
 
 FINAL_SCREENSHOT_DEADLINE_SECONDS = 10
@@ -107,6 +109,12 @@ class ScreenshotReporter:
         with mss.mss() as sct:
             monitor = sct.monitors[1]
             screenshot = sct.grab(monitor)
+
+            # M2: resumo do print para saber há quanto tempo a tela não muda (nunca atrapalha o envio).
+            try:
+                auto_recovery.tracker.observe(hashlib.md5(screenshot.rgb, usedforsecurity=False).hexdigest())
+            except Exception:
+                pass
 
             img = Image.frombytes(
                 "RGB",

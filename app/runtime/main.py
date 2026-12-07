@@ -273,6 +273,12 @@ def main() -> int:
         runner.id,
         describe_session(),
     )
+    try:
+        from app.runtime import auto_recovery
+
+        logger.warning("Recuperacao de tela congelada: %s", auto_recovery.describe())
+    except Exception:
+        logger.exception("Falha ao ler a configuracao de recuperacao automatica")
 
     # M1: robôs de uma execução anterior que sobraram vivos (worker reiniciado no meio de uma task) são encerrados antes de
     # pegar qualquer task: o orquestrador já recolocou a task deles na fila.
@@ -326,6 +332,11 @@ def main() -> int:
                 if self_update.restart_now_if_idle(manager.active_count()):
                     logger.warning("Saindo para atualizar o worker (pedido do painel).")
                     self_update.exit_now(0)
+
+                # M2: recuperação automática de tela congelada (desligada por padrão; nunca levanta).
+                from app.runtime import auto_recovery
+
+                auto_recovery.check(events, logger)
 
                 if not self_update.draining():
                     _start_available_tasks(task_api, manager, runner, log_buffer, logger)
