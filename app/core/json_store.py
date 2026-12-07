@@ -20,7 +20,10 @@ def save_model(file_path: Path, model: BaseModel) -> None:
     if "runner_token" in data and "token_hash" in data:  # runner.json (S3: token protegido só com a chave ligada)
         from app.core.token_protection import encode_token, protection_enabled
 
-        data["runner_token"] = encode_token(data["runner_token"], protection_enabled())
+        enabled = protection_enabled()
+        for key in ("runner_token", "runner_token_next"):
+            if data.get(key):
+                data[key] = encode_token(data[key], enabled)
     content = json.dumps(data, indent=4, ensure_ascii=False)
     tmp_path = file_path.with_suffix(file_path.suffix + ".tmp")
     tmp_path.write_text(content, encoding="utf-8")

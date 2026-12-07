@@ -23,7 +23,7 @@ from app.core.log_masking import UrlCredentialsFilter
 from app.core.logging_config import setup_logging
 from app.core.security import unprotect_text
 from app.runtime.auth_refresh import TokenRefresher
-from app.runtime import self_update
+from app.runtime import self_update, token_rotation
 from app.runtime.events import EventReporter
 from app.runtime.log_shipper import LogShipperThread, RemoteLogHandler
 from app.runtime.services import (
@@ -231,6 +231,9 @@ def main() -> int:
     client.set_token(access_token)
     client.on_unauthorized = TokenRefresher(auth, client, logger)
 
+    # S10: conclui uma troca de token interrompida (token novo guardado em disco) antes de criar os clientes da máquina.
+    token_rotation.finish_pending_on_startup(client, runner, logger)
+
     task_api = TaskApiClient(
         client=client,
         runner_uuid=runner.uuid,
@@ -331,6 +334,10 @@ def main() -> int:
                 # baixa o código novo e reabre. Com task em andamento, só para de pegar novas.
                 if self_update.restart_now_if_idle(manager.active_count()):
                     logger.warning("Saindo para atualizar o worker (pedido do painel).")
+                    self_update.exit_now(0)
+
+                # S10: troca do token da máquina pedida pelo painel (ocioso e sob o supervisor; nunca levanta).
+                if token_rotation.rotate_if_idle(client, runner, manager.active_count(), logger):
                     self_update.exit_now(0)
 
                 # M2: recuperação automática de tela congelada (desligada por padrão; nunca levanta).

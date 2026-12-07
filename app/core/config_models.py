@@ -48,6 +48,8 @@ class RunnerData(BaseModel):
 
     token_hash: str = ""
     runner_token: str
+    # S10: token novo gerado e guardado antes de ser promovido (troca pedida pelo painel). Normalmente vazio.
+    runner_token_next: str | None = None
 
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -55,7 +57,7 @@ class RunnerData(BaseModel):
 
     config: RunnerConfigData = Field(default_factory=RunnerConfigData)
 
-    @field_validator("runner_token", mode="before")
+    @field_validator("runner_token", "runner_token_next", mode="before")
     @classmethod
     def _read_protected_token(cls, value):
         # S3: no arquivo pode estar `dpapi:...` (chave protect_token.json ligada); em memória é sempre o token puro.

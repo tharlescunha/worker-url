@@ -12,7 +12,7 @@ from app.core.constants import (
     PULSE_FILE,
     PULSE_WRITE_INTERVAL_SECONDS,
 )
-from app.runtime import self_update
+from app.runtime import self_update, token_rotation
 from app.runtime.task_client import TaskApiClient
 
 _DESKTOP_SWITCHDESKTOP = 0x0100
@@ -111,6 +111,7 @@ class HeartbeatThread(threading.Thread):
                     update_ack=self_update.handled_id(),
                 )
                 self_update.on_heartbeat_response(response)
+                token_rotation.on_heartbeat_response(response)
                 if self._consecutive_failures:
                     self.logger.info("Heartbeat restabelecido.")
                 self._consecutive_failures = 0
