@@ -28,12 +28,14 @@ EVENT_SCREENSHOT = "screenshot"
 EVENT_HEARTBEAT = "heartbeat"
 EVENT_END = "end"
 EVENT_ATTACH = "attach"
+EVENT_ITEM = "item"
 
 # Anexo: o worker lê o arquivo na hora e envia ao orquestrador (limite por arquivo).
 ATTACH_MAX_BYTES = 5 * 1024 * 1024
 
 LEVELS = ("info", "warning", "error")
 CATEGORIES = ("business", "system")
+ITEM_STATUSES = ("success", "business_error", "system_error")
 CREDENTIAL_MOTIVOS = ("senha_incorreta", "senha_expirada", "usuario_bloqueado")
 
 

@@ -22,7 +22,10 @@ EVENT_SCREENSHOT = "screenshot"
 EVENT_HEARTBEAT = "heartbeat"
 EVENT_END = "end"
 EVENT_ATTACH = "attach"
-KNOWN_EVENTS = {EVENT_HELLO, EVENT_LOG, EVENT_STEP, EVENT_SCREENSHOT, EVENT_HEARTBEAT, EVENT_END, EVENT_ATTACH}
+EVENT_ITEM = "item"
+KNOWN_EVENTS = {EVENT_HELLO, EVENT_LOG, EVENT_STEP, EVENT_SCREENSHOT, EVENT_HEARTBEAT, EVENT_END, EVENT_ATTACH, EVENT_ITEM}
+ITEM_STATUSES = {"success", "business_error", "system_error"}
+MAX_ITEMS_PER_TASK = 5000
 
 LEVEL_INFO = "info"
 LEVEL_WARNING = "warning"
@@ -64,6 +67,11 @@ class MaestroState:
     # Anexos pedidos pelo robô (attach): {path, name, description, size}; o executor envia.
     attachments: list[dict[str, Any]] = field(default_factory=list)
     attachments_sent: int = 0
+    # Itens reportados pelo robô (maestro.item): {ref, status, message}; o executor envia em lotes.
+    items: list[dict[str, Any]] = field(default_factory=list)
+    items_sent: int = 0
+    items_dropped: int = 0
+    items_retry_after: float = 0.0
     events_seen: int = 0
     invalid_lines: int = 0
     # Traceback que o robô mandou no log de erro (exceção não tratada), para o task_error.
@@ -155,6 +163,17 @@ def _apply(state: MaestroState, event: dict[str, Any]) -> tuple[str, str, bool]:
         )
         description = _text(event.get("description"))
         return LEVEL_INFO, f"Arquivo anexado pelo robô: {name}" + (f" ({description})" if description else ""), True
+
+    if kind == EVENT_ITEM:
+        ref = _text(event.get("ref"))
+        if not ref:
+            return LEVEL_INFO, "", False
+        if len(state.items) >= MAX_ITEMS_PER_TASK:
+            state.items_dropped += 1
+            return LEVEL_INFO, "", False
+        status = event.get("status") if event.get("status") in ITEM_STATUSES else "system_error"
+        state.items.append({"ref": ref[:200], "status": status, "message": _text(event.get("message"))})
+        return LEVEL_INFO, "", False  # não vai para o log da task: a tela de itens mostra cada um
 
     if kind == EVENT_HEARTBEAT:
         # Só serve para o relógio de inatividade; não polui o log da task.

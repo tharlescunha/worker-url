@@ -22,6 +22,7 @@ CREDENTIAL_ALERT_TASK_PATH = "/api/v1/worker/tasks/{task_id}/credential-alert"
 TELEMETRY_TASK_PATH = "/api/v1/worker/tasks/{task_id}/telemetry"
 PROGRESS_TASK_PATH = "/api/v1/worker/tasks/{task_id}/progress"
 ATTACHMENT_TASK_PATH = "/api/v1/worker/tasks/{task_id}/attachments"
+ITEMS_TASK_PATH = "/api/v1/worker/tasks/{task_id}/items"
 HEARTBEAT_PATH = "/api/v1/worker/heartbeat/"
 RESOLVE_CREDENTIAL_PATH = "/api/v1/worker/credentials/{credential_id}/resolve"
 TASK_ENV_PATH = "/api/v1/worker/tasks/{task_id}/env"
@@ -282,6 +283,12 @@ class TaskApiClient:
         payload["total"] = None if total is None else int(total)
         payload["text"] = text
         return self.client.post(PROGRESS_TASK_PATH.format(task_id=task_id), payload)
+
+    def send_items(self, task_id: int, items: list[dict]) -> dict:
+        """Lote de itens do robô (maestro.item). Sem retentativa aqui: o executor tenta de novo no próximo lote."""
+        payload = self._auth_payload()
+        payload["items"] = items
+        return self.client.post(ITEMS_TASK_PATH.format(task_id=task_id), payload)
 
     def send_attachment(
         self, task_id: int, *, filename: str, content_type: str, description: str | None, content_base64: str

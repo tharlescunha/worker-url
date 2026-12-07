@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from . import protocol
 from .capture import capture_screen
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 ENV_TASK_FILE = "ORKAFLOW_TASK_FILE"
 ENV_RESULT_FILE = "ORKAFLOW_RESULT_FILE"
@@ -247,6 +247,17 @@ class Maestro:
             return None
         self._emit({"type": protocol.EVENT_SCREENSHOT, "path": str(target), "description": protocol.shorten(description, 200)})
         return target
+
+    def item(self, ref: Any, status: str = "success", message: str | None = None) -> None:
+        """Registra o resultado de UM item processado (pedido, nota, linha...). Aparece na tela da task, item a item.
+
+        status: "success", "business_error" (a área resolve: dado inválido, regra de negócio) ou
+        "system_error" (o técnico resolve: portal fora, robô quebrou). Não conta nem encerra nada sozinho:
+        os contadores continuam em ``success(items_processed=...)``.
+
+        Exemplo: ``maestro.item("PED-1234", "business_error", "Cliente bloqueado")``"""
+        value = status if status in protocol.ITEM_STATUSES else "system_error"
+        self._emit({"type": protocol.EVENT_ITEM, "ref": protocol.shorten(ref, 200), "status": value, "message": protocol.shorten(message, 1000) if message else None})
 
     def attach(self, path: str | os.PathLike[str], description: str | None = None) -> bool:
         """Anexa um arquivo à task (planilha, PDF, log...). Até 5 MB por arquivo; aparece na tela da task.
@@ -580,6 +591,8 @@ def _format_local(event: dict[str, Any]) -> str:
         return f"[SCREENSHOT] {event.get('path')} {event.get('description') or ''}".rstrip()
     if kind == protocol.EVENT_HEARTBEAT:
         return "[HEARTBEAT]"
+    if kind == protocol.EVENT_ITEM:
+        return f"[ITEM {event.get('status')}] {event.get('ref')} {event.get('message') or ''}".rstrip()
     if kind == protocol.EVENT_ATTACH:
         return f"[ATTACH] {event.get('name')} ({event.get('size')} bytes) {event.get('description') or ''}".rstrip()
     if kind == protocol.EVENT_END:

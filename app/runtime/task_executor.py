@@ -2121,6 +2121,7 @@ def _consume_process_output_live(
                     level, log_message, send_to_task_log = handled
                     _send_maestro_progress_if_changed(maestro_state, api, task_id, logger)
                     _send_maestro_attachments_if_new(maestro_state, api, task_id, logger)
+                    _send_maestro_items_if_new(maestro_state, api, task_id, logger)
             else:
                 _append_capped(stderr_lines, line, MAX_CAPTURED_OUTPUT_LINES)
                 level, error_type = _classify_stderr_log(line)
@@ -2172,6 +2173,7 @@ def _consume_process_output_live(
                 )
             sequence += 1
     finally:
+        _send_maestro_items_if_new(maestro_state, api, task_id, logger, force=True)
         log_sender.close()
         stdout_thread.join(timeout=1)
         stderr_thread.join(timeout=1)
@@ -2246,6 +2248,31 @@ def _send_maestro_attachments_if_new(
                 logger.warning("Anexo %s da task %s não enviado (%s).", name, task_id, exc)
 
         threading.Thread(target=_run, name=f"maestro-attach-{task_id}", daemon=True).start()
+
+
+ITEMS_BATCH_SIZE = 100
+
+
+def _send_maestro_items_if_new(
+    state: maestro_events.MaestroState | None, api: TaskApiClient, task_id: int, logger, force: bool = False
+) -> None:
+    """P1: manda os itens do maestro.item ao backend em lotes de 100 (e o resto no fim). Nunca levanta; se o envio
+    falhar (ou o backend ainda não tiver a rota) os itens não são perdidos da fila: tenta no lote seguinte e some em silêncio."""
+    if state is None or not state.items:
+        return
+    send = getattr(api, "send_items", None)
+    if send is None:
+        return
+    if not force and time.time() < state.items_retry_after:
+        return
+    try:
+        while len(state.items) - state.items_sent >= (1 if force else ITEMS_BATCH_SIZE):
+            batch = state.items[state.items_sent : state.items_sent + ITEMS_BATCH_SIZE]
+            send(task_id, batch)
+            state.items_sent += len(batch)
+    except Exception as exc:  # noqa: BLE001
+        state.items_retry_after = time.time() + 30  # não martela um backend sem a rota ou fora do ar
+        logger.warning("Itens da task %s não enviados agora (%s).", task_id, exc)
 
 
 def _maestro_items(state: maestro_events.MaestroState | None, field_name: str, default: int) -> int:
