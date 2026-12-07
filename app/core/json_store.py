@@ -16,7 +16,12 @@ T = TypeVar("T", bound=BaseModel)
 
 def save_model(file_path: Path, model: BaseModel) -> None:
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(model.model_dump(mode="json"), indent=4, ensure_ascii=False)
+    data = model.model_dump(mode="json")
+    if "runner_token" in data and "token_hash" in data:  # runner.json (S3: token protegido só com a chave ligada)
+        from app.core.token_protection import encode_token, protection_enabled
+
+        data["runner_token"] = encode_token(data["runner_token"], protection_enabled())
+    content = json.dumps(data, indent=4, ensure_ascii=False)
     tmp_path = file_path.with_suffix(file_path.suffix + ".tmp")
     tmp_path.write_text(content, encoding="utf-8")
     # Atomic replace — garante que arquivo nunca fica corrompido a meio escrita

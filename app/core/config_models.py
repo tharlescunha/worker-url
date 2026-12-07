@@ -4,7 +4,9 @@ Models dos arquivos locais do worker.
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.core.token_protection import decode_token
 
 
 class AuthData(BaseModel):
@@ -52,6 +54,12 @@ class RunnerData(BaseModel):
     last_heartbeat: datetime | None = None
 
     config: RunnerConfigData = Field(default_factory=RunnerConfigData)
+
+    @field_validator("runner_token", mode="before")
+    @classmethod
+    def _read_protected_token(cls, value):
+        # S3: no arquivo pode estar `dpapi:...` (chave protect_token.json ligada); em memória é sempre o token puro.
+        return decode_token(value)
 
 
 class BotRegistryItem(BaseModel):
