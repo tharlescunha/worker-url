@@ -29,6 +29,7 @@ from app.core.http_client import HttpClient
 from app.core.json_store import load_model, save_model
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
+from app.runtime import robot_guard
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -316,6 +317,9 @@ def execute_task(
             bufsize=1,
             creationflags=subprocess.CREATE_NEW_CONSOLE,
         )
+
+        # M1: o robô (e tudo que ele abrir) entra num Job Object e o PID vai para a lista de órfãos. Falha não afeta a task.
+        robot_guard.register_robot(process)
 
         telemetry_collector = ProcessTelemetryCollector(process.pid)
         telemetry_collector.start()
@@ -655,6 +659,9 @@ def execute_task(
         print(f"Task finalizada com erro | task_id={task_id}")
 
     finally:
+        if process is not None:
+            robot_guard.release_robot(process.pid)
+
         if execution_mode == EXECUTION_MODE_FOREGROUND:
             process_cleanup.mark_foreground_finished(task_id)
 
@@ -1752,6 +1759,11 @@ def _raise_if_remote_stop_requested(
 
 
 def _kill_process_tree(pid: int) -> None:
+    # Primeiro o Job Object (pega até os processos órfãos do robô); o taskkill /T de sempre continua como reforço.
+    try:
+        robot_guard.terminate_robot_job(pid)
+    except Exception:  # noqa: BLE001
+        pass
     subprocess.run(
         ["taskkill", "/F", "/T", "/PID", str(pid)],
         capture_output=True,

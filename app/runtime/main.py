@@ -274,6 +274,15 @@ def main() -> int:
         describe_session(),
     )
 
+    # M1: robôs de uma execução anterior que sobraram vivos (worker reiniciado no meio de uma task) são encerrados antes de
+    # pegar qualquer task: o orquestrador já recolocou a task deles na fila.
+    try:
+        from app.runtime import robot_guard
+
+        robot_guard.kill_orphan_robots(logger)
+    except Exception:
+        logger.exception("Falha na limpeza de robôs órfãos na partida")
+
     recover_runner_startup_tasks(task_api, runner, logger)
 
     # Antes de pegar qualquer task, carrega a lista de bots vinculados (rápido, não instala).
