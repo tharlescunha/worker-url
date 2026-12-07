@@ -20,11 +20,12 @@ from typing import Any, Iterator
 from . import protocol
 from .capture import capture_screen
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 ENV_TASK_FILE = "ORKAFLOW_TASK_FILE"
 ENV_RESULT_FILE = "ORKAFLOW_RESULT_FILE"
 ENV_TASK_ID = "ORKAFLOW_TASK_ID"
+ENV_STOP_FILE = "ORKAFLOW_STOP_FILE"
 
 LOCAL_TASK_FILE = "task.json"
 LOCAL_RESULT_FILE = "resultado.json"
@@ -196,6 +197,20 @@ class Maestro:
 
         Exemplo: ``maestro.step(3, 7, "Enviando ao SAP")``"""
         self._emit({"type": protocol.EVENT_STEP, "current": int(current), "total": None if total is None else int(total), "text": protocol.shorten(text, 200)})
+
+    @property
+    def stop_requested(self) -> bool:
+        """True quando alguém pediu para parar a task (painel). O worker espera alguns segundos antes de matar o robô.
+
+        Use nos laços: ``if maestro.stop_requested: fechar_sessao_sap(); break``. Quem não consulta continua como antes
+        (o worker encerra o processo após a carência). Em ``producao=False`` é sempre False."""
+        value = os.environ.get(ENV_STOP_FILE)
+        if not value or not self.producao:
+            return False
+        try:
+            return Path(value).exists()
+        except OSError:
+            return False
 
     def heartbeat(self) -> None:
         """Sinal de vida para laços longos sem log: evita o worker encerrar o robô por inatividade.

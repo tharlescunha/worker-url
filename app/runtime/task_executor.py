@@ -64,6 +64,8 @@ ASYNC_LOG_SHUTDOWN_TIMEOUT_SECONDS = 5
 # acumulam na fila e a próxima chamada leva todas, então não há espera artificial.
 ASYNC_LOG_BATCH_MAX_LINES = 100
 STOP_STATUS_CHECK_INTERVAL_SECONDS = 5
+# M4: carência entre o pedido de parada e o encerramento forçado, só para robô que usa Maestro (pode fechar a sessão do SAP).
+GRACEFUL_STOP_SECONDS = 20
 RESULT_JSON_MAX_BYTES = 1024 * 1024
 MAX_CAPTURED_OUTPUT_LINES = 1000
 
@@ -163,6 +165,7 @@ def execute_task(
     process: subprocess.Popen | None = None
     task_file: Path | None = None
     result_file: Path | None = None
+    stop_file: Path | None = None
     maestro_state: maestro_events.MaestroState | None = None
     telemetry_collector: ProcessTelemetryCollector | None = None
     screenshots_acquired = False
@@ -279,6 +282,10 @@ def execute_task(
         env["ORKAFLOW_RUNNER_UUID"] = runner.uuid
         env["ORKAFLOW_EXECUTION_MODE"] = execution_mode
         env["ORKAFLOW_WORKER_ROLE"] = "local"
+        # M4: arquivo-sinal de parada graciosa; o robô (Maestro) consulta com maestro.stop_requested.
+        stop_file = _build_stop_file_path(task_id)
+        _clear_stop_file(stop_file)
+        env["ORKAFLOW_STOP_FILE"] = str(stop_file)
 
         command = [str(python_exe), str(entrypoint)]
         if getattr(bot, "reads_task_file_arg", True):
@@ -340,6 +347,7 @@ def execute_task(
             api=api,
             credential_alert_lines=credential_alert_lines,
             maestro_state=maestro_state,
+            stop_file=stop_file,
         )
 
         telemetry = telemetry_collector.stop(
@@ -686,6 +694,7 @@ def execute_task(
             except Exception:
                 logger.warning("Não foi possível remover o arquivo temporário da task: %s", task_file)
 
+        _clear_stop_file(stop_file)
         if result_file and result_file.exists():
             try:
                 result_file.unlink()
@@ -1419,6 +1428,36 @@ def _build_result_file_path(task_id: int) -> Path:
     return TMP_DIR / f"task_{task_id}_result.json"
 
 
+def _build_stop_file_path(task_id: int) -> Path:
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    return TMP_DIR / f"task_{task_id}.stop"
+
+
+def _clear_stop_file(stop_file: Path | None) -> None:
+    try:
+        if stop_file is not None and stop_file.exists():
+            stop_file.unlink()
+    except OSError:
+        pass
+
+
+def _request_graceful_stop(process: subprocess.Popen, stop_file: Path | None, logger, task_id: int, seconds: float) -> bool:
+    """Cria o arquivo-sinal e espera o robô sair sozinho por até `seconds`. True se ele saiu. Nunca levanta."""
+    if stop_file is None:
+        return False
+    try:
+        stop_file.write_text("stop", encoding="utf-8")
+        logger.warning("Parada graciosa pedida ao robô | task_id=%s carencia=%ss", task_id, seconds)
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if process.poll() is not None:
+                return True
+            time.sleep(0.25)
+    except Exception:  # noqa: BLE001
+        logger.exception("Falha na parada graciosa | task_id=%s", task_id)
+    return process.poll() is not None
+
+
 def _read_task_result_json(
     *,
     result_file: Path | None,
@@ -1729,6 +1768,8 @@ def _raise_if_remote_stop_requested(
     api: TaskApiClient,
     task_id: int,
     logger,
+    stop_file: Path | None = None,
+    graceful: bool = False,
 ) -> None:
     try:
         status_payload = api.check_task_status(task_id)
@@ -1754,6 +1795,9 @@ def _raise_if_remote_stop_requested(
         task_id,
         remote_status or "stop_requested",
     )
+    # M4: pedido do painel (não o "parar à força") dá uma carência ao robô Maestro para fechar sessões; depois mata como sempre.
+    if graceful and remote_status != TASK_STATUS_FORCED_STOP:
+        _request_graceful_stop(process, stop_file, logger, task_id, GRACEFUL_STOP_SECONDS)
     _kill_process_tree(process.pid)
     raise TaskStopRequested(remote_status or "stop_requested")
 
@@ -1948,6 +1992,7 @@ def _consume_process_output_live(
     api: TaskApiClient,
     credential_alert_lines: list[str] | None = None,
     maestro_state: maestro_events.MaestroState | None = None,
+    stop_file: Path | None = None,
 ) -> tuple[str, str]:
     """
     credential_alert_lines, quando informado, recebe a linha de stdout que começa com
@@ -2003,6 +2048,8 @@ def _consume_process_output_live(
                     api=api,
                     task_id=task_id,
                     logger=logger,
+                    stop_file=stop_file,
+                    graceful=bool(maestro_state is not None and maestro_state.used),
                 )
 
             try:
