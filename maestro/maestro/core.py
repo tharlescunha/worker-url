@@ -20,12 +20,13 @@ from typing import Any, Iterator
 from . import protocol
 from .capture import capture_screen
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 ENV_TASK_FILE = "ORKAFLOW_TASK_FILE"
 ENV_RESULT_FILE = "ORKAFLOW_RESULT_FILE"
 ENV_TASK_ID = "ORKAFLOW_TASK_ID"
 ENV_STOP_FILE = "ORKAFLOW_STOP_FILE"
+ENV_QUEUE_FILE = "ORKAFLOW_QUEUE_FILE"
 
 LOCAL_TASK_FILE = "task.json"
 LOCAL_RESULT_FILE = "resultado.json"
@@ -211,6 +212,21 @@ class Maestro:
             return Path(value).exists()
         except OSError:
             return False
+
+    @property
+    def queue(self) -> list[dict]:
+        """Itens da fila de entrada reservados para esta execução: ``[{"ref": "PED-1", "payload": {...}}, ...]``.
+
+        Lista vazia quando a automação não usa fila. Devolva o resultado de cada um com ``maestro.item(ref, status)``;
+        item não reportado volta para a fila (task com erro) ou fica como erro de aplicação (task com sucesso)."""
+        value = os.environ.get(ENV_QUEUE_FILE)
+        if not value or not self.producao:
+            return []
+        try:
+            data = json.loads(Path(value).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [i for i in data if isinstance(i, dict) and i.get("ref")] if isinstance(data, list) else []
 
     def heartbeat(self) -> None:
         """Sinal de vida para laços longos sem log: evita o worker encerrar o robô por inatividade.

@@ -294,6 +294,10 @@ def execute_task(
         stop_file = _build_stop_file_path(task_id)
         _clear_stop_file(stop_file)
         env["ORKAFLOW_STOP_FILE"] = str(stop_file)
+        # P6: itens da fila de entrada reservados para esta task (arquivo lido por maestro.queue). Sem fila, nada muda.
+        queue_file = _prepare_queue_file(api, task_id, logger)
+        if queue_file is not None:
+            env["ORKAFLOW_QUEUE_FILE"] = str(queue_file)
 
         command = [str(python_exe), str(entrypoint)]
         if getattr(bot, "reads_task_file_arg", True):
@@ -703,6 +707,7 @@ def execute_task(
                 logger.warning("Não foi possível remover o arquivo temporário da task: %s", task_file)
 
         _clear_stop_file(stop_file)
+        _clear_stop_file(_build_queue_file_path(task_id))
         if result_file and result_file.exists():
             try:
                 result_file.unlink()
@@ -1477,6 +1482,28 @@ def _build_result_file_path(task_id: int) -> Path:
 def _build_stop_file_path(task_id: int) -> Path:
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     return TMP_DIR / f"task_{task_id}.stop"
+
+
+def _build_queue_file_path(task_id: int) -> Path:
+    return TMP_DIR / f"task_{task_id}_queue.json"
+
+
+def _prepare_queue_file(api, task_id: int, logger) -> Path | None:
+    """Reserva os itens da fila de entrada e grava em arquivo para o robô. Nunca levanta: sem fila ou com erro, None."""
+    try:
+        response = api.claim_queue_items(task_id)
+        items = (response or {}).get("items") or []
+        if not items:
+            return None
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        path = _build_queue_file_path(task_id)
+        slim = [{"ref": i.get("ref"), "payload": i.get("payload")} for i in items]
+        path.write_text(json.dumps(slim, ensure_ascii=False), encoding="utf-8")
+        _send_worker_task_log(api, task_id, logger, f"Fila de entrada: {len(slim)} item(ns) reservado(s) para esta execução.")
+        return path
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Fila de entrada indisponível para a task %s (segue sem fila): %s", task_id, exc)
+        return None
 
 
 def _clear_stop_file(stop_file: Path | None) -> None:

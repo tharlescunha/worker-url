@@ -23,6 +23,7 @@ TELEMETRY_TASK_PATH = "/api/v1/worker/tasks/{task_id}/telemetry"
 PROGRESS_TASK_PATH = "/api/v1/worker/tasks/{task_id}/progress"
 ATTACHMENT_TASK_PATH = "/api/v1/worker/tasks/{task_id}/attachments"
 ITEMS_TASK_PATH = "/api/v1/worker/tasks/{task_id}/items"
+QUEUE_CLAIM_PATH = "/api/v1/worker/tasks/{task_id}/queue/claim"
 HEARTBEAT_PATH = "/api/v1/worker/heartbeat/"
 RESOLVE_CREDENTIAL_PATH = "/api/v1/worker/credentials/{credential_id}/resolve"
 TASK_ENV_PATH = "/api/v1/worker/tasks/{task_id}/env"
@@ -289,6 +290,12 @@ class TaskApiClient:
         payload = self._auth_payload()
         payload["items"] = items
         return self.client.post(ITEMS_TASK_PATH.format(task_id=task_id), payload)
+
+    def claim_queue_items(self, task_id: int, limit: int = 200) -> dict:
+        """Reserva itens da fila de entrada da automação (P6). Backend antigo (404) ou erro: quem chama segue sem fila."""
+        payload = self._auth_payload()
+        payload["limit"] = int(limit)
+        return self.client.post(QUEUE_CLAIM_PATH.format(task_id=task_id), payload)
 
     def send_attachment(
         self, task_id: int, *, filename: str, content_type: str, description: str | None, content_base64: str
