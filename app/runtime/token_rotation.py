@@ -48,9 +48,15 @@ def _post(client, uuid: str, token: str, new_token: str) -> dict:
 
 
 def _promote(runner, new_token: str) -> None:
+    previous_token, previous_next = runner.runner_token, runner.runner_token_next
     runner.runner_token = new_token
     runner.runner_token_next = None
-    save_model(RUNNER_FILE, runner)
+    try:
+        save_model(RUNNER_FILE, runner)
+    except Exception:
+        # Disco recusou: a memoria volta ao estado guardado (token atual + proximo), coerente com o arquivo.
+        runner.runner_token, runner.runner_token_next = previous_token, previous_next
+        raise
 
 
 def rotate_if_idle(client, runner, active_tasks: int, log=logger) -> bool:

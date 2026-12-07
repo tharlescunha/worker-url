@@ -1492,7 +1492,12 @@ def _build_queue_file_path(task_id: int) -> Path:
 def _prepare_queue_file(api, task_id: int, logger) -> Path | None:
     """Reserva os itens da fila de entrada e grava em arquivo para o robô. Nunca levanta: sem fila ou com erro, None."""
     try:
-        response = api.claim_queue_items(task_id)
+        try:
+            response = api.claim_queue_items(task_id)
+        except Exception as first:  # noqa: BLE001
+            # O backend pode ter reservado e a resposta se perdido: a reserva e idempotente, entao repete uma vez.
+            logger.warning("Reserva da fila falhou na task %s, tentando de novo: %s", task_id, first)
+            response = api.claim_queue_items(task_id)
         items = (response or {}).get("items") or []
         if not items:
             return None

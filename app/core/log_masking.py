@@ -8,10 +8,19 @@ import re
 _URL_CREDENTIALS_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@")
 
 
+# S9: o token do Git vai num cabecalho `Authorization: Basic <base64>` (argumento -c do git). Se a linha de comando
+# aparecer num erro ou traceback, o valor nao pode sair.
+_BASIC_AUTH_RE = re.compile(r"(?i)(Authorization:\s*Basic\s+)[A-Za-z0-9+/=_-]+")
+
+
 def mask_url_credentials(text: str) -> str:
-    if not text or "@" not in text:
+    if not text:
         return text
-    return _URL_CREDENTIALS_RE.sub(r"\1***@", text)
+    if "@" in text:
+        text = _URL_CREDENTIALS_RE.sub(r"\1***@", text)
+    if "uthorization" in text:
+        text = _BASIC_AUTH_RE.sub(r"\1***", text)
+    return text
 
 
 class UrlCredentialsFilter(logging.Filter):

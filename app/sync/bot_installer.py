@@ -13,7 +13,7 @@ from app.core.constants import BOTS_DIR, VENVS_DIR
 from app.core.exceptions import BotInstallError
 from app.core.log_masking import mask_url_credentials
 from app.core.paths import resolve_inside
-from app.sync.git_auth import auth_args, stored_url
+from app.sync.git_auth import auth_args, stored_url, unsafe_url_reason
 from app.sync.maestro_install import ensure_maestro_in_venv
 
 
@@ -242,11 +242,15 @@ def _prepare_repository(
     progress_callback: ProgressCallback | None = None,
     bot_label: str = "bot",
 ) -> None:
+    reason = unsafe_url_reason(source_url)
+    if reason:
+        raise BotInstallError(f"Endereco do repositorio recusado para o bot {bot_label}: {reason}.")
+
     if not bot_dir.exists():
         bot_dir.parent.mkdir(parents=True, exist_ok=True)
         _notify(progress_callback, f"Clonando repositorio do bot {bot_label}.")
         _run_command(
-            ["git", "clone", "--recursive", stored_url(source_url), str(bot_dir)],
+            ["git", "clone", "--recursive", "--", stored_url(source_url), str(bot_dir)],
             cwd=None,
             error_prefix=f"Falha ao clonar repositório {source_url}",
             auth_url=source_url,
@@ -260,7 +264,7 @@ def _prepare_repository(
 
     _notify(progress_callback, f"Atualizando remote origin do bot {bot_label}.")
     _run_command(
-        ["git", "remote", "set-url", "origin", stored_url(source_url)],
+        ["git", "remote", "set-url", "origin", "--", stored_url(source_url)],
         cwd=bot_dir,
         error_prefix="Falha ao atualizar remote origin",
     )
@@ -576,9 +580,10 @@ def _run_command(
             timeout=timeout_seconds,
         )
     except subprocess.TimeoutExpired as exc:
+        # Sem encadear a causa: a linha de comando (com o cabecalho de autenticacao) nao deve ir parar no traceback.
         raise BotInstallError(
             f"{error_prefix}: comando excedeu {timeout_seconds}s e foi encerrado."
-        ) from exc
+        ) from None
     except Exception as exc:
         raise BotInstallError(f"{error_prefix}: {mask_url_credentials(str(exc))}") from exc
 

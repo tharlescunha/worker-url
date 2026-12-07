@@ -25,11 +25,30 @@ def save_model(file_path: Path, model: BaseModel) -> None:
             if data.get(key):
                 data[key] = encode_token(data[key], enabled)
     content = json.dumps(data, indent=4, ensure_ascii=False)
-    tmp_path = file_path.with_suffix(file_path.suffix + ".tmp")
-    tmp_path.write_text(content, encoding="utf-8")
-    # Atomic replace — garante que arquivo nunca fica corrompido a meio escrita
     import os
-    os.replace(tmp_path, file_path)
+    import threading
+    import time
+
+    # Nome unico por processo e thread: duas gravacoes simultaneas do mesmo arquivo nao se atropelam.
+    tmp_path = file_path.with_suffix(f"{file_path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        # Atomic replace — garante que arquivo nunca fica corrompido a meio escrita
+        # No Windows o destino pode estar momentaneamente em uso (outra gravacao, antivirus): repete algumas vezes.
+        for attempt in range(8):
+            try:
+                os.replace(tmp_path, file_path)
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def load_model(file_path: Path, model_type: Type[T]) -> T | None:

@@ -74,7 +74,7 @@ class InstallerCommandsTests(unittest.TestCase):
 
     def test_off_clone_uses_the_original_url_and_no_extra_args(self):
         (clone,) = self._run(False, existing_repo=False)
-        self.assertEqual(clone[:4], ["git", "clone", "--recursive", URL])
+        self.assertEqual(clone[:5], ["git", "clone", "--recursive", "--", URL])
 
     def test_on_clone_uses_clean_url_and_header(self):
         (clone,) = self._run(True, existing_repo=False)
@@ -85,13 +85,13 @@ class InstallerCommandsTests(unittest.TestCase):
 
     def test_on_existing_repo_removes_the_token_from_remote_and_fetches_with_header(self):
         set_url, fetch = self._run(True, existing_repo=True)
-        self.assertEqual(set_url, ["git", "remote", "set-url", "origin", "https://dev.azure.com/org/proj/_git/repo"])
+        self.assertEqual(set_url, ["git", "remote", "set-url", "origin", "--", "https://dev.azure.com/org/proj/_git/repo"])
         self.assertEqual(fetch[0:2], ["git", "-c"])
         self.assertEqual(fetch[3:], ["fetch", "--all", "--tags", "--prune"])
 
     def test_off_existing_repo_keeps_url_with_token_like_before(self):
         set_url, fetch = self._run(False, existing_repo=True)
-        self.assertEqual(set_url, ["git", "remote", "set-url", "origin", URL])
+        self.assertEqual(set_url, ["git", "remote", "set-url", "origin", "--", URL])
         self.assertEqual(fetch, ["git", "fetch", "--all", "--tags", "--prune"])
 
     def test_auto_update_fetch_receives_the_header_when_on(self):
@@ -110,6 +110,49 @@ class InstallerCommandsTests(unittest.TestCase):
         self.assertEqual(calls[0][0:2], ["git", "-c"])
         self.assertIn("fetch", calls[0])
         self.assertEqual(calls[1][:2], ["git", "checkout"])  # comandos locais não levam o cabeçalho
+
+
+class SafetyTests(unittest.TestCase):
+    def test_unsafe_urls_are_refused(self):
+        for bad in ("--upload-pack=calc", "-c core.x=y", "ext::sh -c id", "fd::3", "https://a/b c", "", "  "):
+            self.assertIsNotNone(ga.unsafe_url_reason(bad), bad)
+        for good in (URL, "https://dev.azure.com/org/proj/_git/repo", "git@github.com:org/repo.git", "ssh://git@h/r.git"):
+            self.assertIsNone(ga.unsafe_url_reason(good), good)
+
+    def test_installer_refuses_option_url_without_running_git(self):
+        with TemporaryDirectory() as d, mock.patch.object(bi.subprocess, "run") as run:
+            with self.assertRaises(bi.BotInstallError):
+                bi._prepare_repository(Path(d) / "bot", "--upload-pack=calc", bot_label="x")
+            run.assert_not_called()
+
+    def test_clone_and_set_url_use_double_dash(self):
+        seen = []
+
+        def fake_run(command, **kw):
+            seen.append(command)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with TemporaryDirectory() as d, mock.patch.object(bi.subprocess, "run", side_effect=fake_run),              mock.patch.object(bi.shutil, "which", return_value="git"):
+            bi._prepare_repository(Path(d) / "novo", "https://dev.azure.com/o/p/_git/r", bot_label="x")
+        self.assertEqual("--", seen[0][seen[0].index("clone") + 2])
+
+    def test_basic_header_never_reaches_logs_or_errors(self):
+        header = "Authorization: Basic " + base64.b64encode(b"usuario:segredo123").decode()
+        from app.core.log_masking import mask_url_credentials
+
+        self.assertNotIn("dXN1YXJpbzpzZWdyZWRvMTIz", mask_url_credentials(f"git -c http.x.extraheader={header} fetch"))
+
+    def test_timeout_error_has_no_command_in_traceback(self):
+        import subprocess
+
+        header = "Authorization: Basic " + base64.b64encode(b"u:tokensecreto").decode()
+        boom = subprocess.TimeoutExpired(["git", "-c", header, "fetch"], 5)
+        with mock.patch.object(bi.subprocess, "run", side_effect=boom):
+            with self.assertRaises(bi.BotInstallError) as ctx:
+                bi._run_command(["git", "fetch"], cwd=None, error_prefix="falha", auth_url=URL)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertTrue(ctx.exception.__suppress_context__)
+        self.assertNotIn("dG9rZW5zZWNyZXRv", str(ctx.exception))
 
 
 if __name__ == "__main__":

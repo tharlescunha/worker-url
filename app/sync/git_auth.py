@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -46,6 +47,26 @@ def header_auth_enabled(path: Path | None = None) -> bool:
         return json.loads(path.read_text(encoding="utf-8")).get("enabled") is True
     except Exception:  # noqa: BLE001
         return False
+
+
+_TRANSPORT_RE = re.compile(r"^[A-Za-z0-9+.-]+::")
+
+
+def unsafe_url_reason(url: str | None) -> str | None:
+    """Motivo pelo qual o endereco do Git nao pode ir para a linha de comando; None se esta tudo bem.
+
+    Recusa o que o Git leria como opcao (comeca com `-`, ex.: `--upload-pack=...`), caracteres de controle ou espaco, e
+    transportes auxiliares (`ext::`, `fd::`) que executam comandos."""
+    value = (url or "").strip()
+    if not value:
+        return "endereco vazio"
+    if value.startswith("-"):
+        return "endereco comecando com '-' (seria lido como opcao do Git)"
+    if any(ord(c) < 33 for c in value):
+        return "endereco com espaco ou caractere de controle"
+    if _TRANSPORT_RE.match(value):
+        return "transporte do Git nao permitido"
+    return None
 
 
 def _credentials(url: str | None) -> tuple[str, str, str] | None:
