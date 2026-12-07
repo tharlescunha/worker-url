@@ -23,7 +23,7 @@ from app.core.log_masking import UrlCredentialsFilter
 from app.core.logging_config import setup_logging
 from app.core.security import unprotect_text
 from app.runtime.auth_refresh import TokenRefresher
-from app.runtime import self_update, token_rotation
+from app.runtime import long_poll, self_update, token_rotation
 from app.runtime.events import EventReporter
 from app.runtime.log_shipper import LogShipperThread, RemoteLogHandler
 from app.runtime.services import (
@@ -96,9 +96,11 @@ def recover_runner_startup_tasks(task_api: TaskApiClient, runner: RunnerData, lo
     )
 
 
-def fetch_next_task(task_api: TaskApiClient, execution_modes: list[str]) -> dict:
-    for execution_mode in execution_modes:
-        response = task_api.next_task(execution_mode)
+def fetch_next_task(task_api: TaskApiClient, execution_modes: list[str], wait_seconds: int = 0) -> dict:
+    # D4: a espera longa (se ligada) vale só para o último modo da lista, para não somar esperas de dois modos.
+    for index, execution_mode in enumerate(execution_modes):
+        is_last = index == len(execution_modes) - 1
+        response = task_api.next_task(execution_mode, wait_seconds if is_last else 0)
 
         if response.get("found"):
             return response
@@ -403,13 +405,17 @@ def _start_available_tasks(
     log_buffer: WorkerLogBuffer,
     logger,
 ) -> None:
+    first_fetch = True
     while True:
         modes = manager.available_modes()
 
         if not modes:
             return
 
-        next_task = fetch_next_task(task_api, modes)
+        # D4: só espera quando está ocioso e na primeira busca do ciclo.
+        wait = long_poll.wait_seconds() if first_fetch and manager.active_count() == 0 else 0
+        first_fetch = False
+        next_task = fetch_next_task(task_api, modes, wait)
 
         if not next_task.get("found"):
             return

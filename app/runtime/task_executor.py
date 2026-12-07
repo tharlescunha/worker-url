@@ -1111,6 +1111,7 @@ def _ensure_bot_ready(
                         Path(target.local_path),
                         branch=target.branch,
                         progress_callback=lambda msg: _send_worker_task_log(api, task_id, logger, msg),
+                        source_url=target.repository_url,
                     )
 
                 if new_commit and new_commit != target.installed_commit:

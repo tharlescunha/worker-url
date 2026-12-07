@@ -109,11 +109,13 @@ class TaskApiClient:
         except Exception:
             return
 
-    def next_task(self, execution_mode: str | None = None) -> dict:
+    def next_task(self, execution_mode: str | None = None, wait_seconds: int = 0) -> dict:
         payload = self._auth_payload()
 
         if execution_mode:
             payload["execution_mode"] = execution_mode
+        if wait_seconds > 0:
+            payload["wait_seconds"] = wait_seconds
 
         return self.client.post(NEXT_TASK_PATH, payload)
 

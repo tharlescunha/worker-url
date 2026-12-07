@@ -13,6 +13,7 @@ from app.core.constants import BOTS_DIR, VENVS_DIR
 from app.core.exceptions import BotInstallError
 from app.core.log_masking import mask_url_credentials
 from app.core.paths import resolve_inside
+from app.sync.git_auth import auth_args, stored_url
 from app.sync.maestro_install import ensure_maestro_in_venv
 
 
@@ -64,6 +65,7 @@ def install_or_update_bot(
         bot_dir,
         progress_callback=progress_callback,
         bot_label=bot_label,
+        auth_url=source_url,
     )
 
     installed_commit = _get_current_commit(bot_dir)
@@ -244,9 +246,10 @@ def _prepare_repository(
         bot_dir.parent.mkdir(parents=True, exist_ok=True)
         _notify(progress_callback, f"Clonando repositorio do bot {bot_label}.")
         _run_command(
-            ["git", "clone", "--recursive", source_url, str(bot_dir)],
+            ["git", "clone", "--recursive", stored_url(source_url), str(bot_dir)],
             cwd=None,
             error_prefix=f"Falha ao clonar repositório {source_url}",
+            auth_url=source_url,
         )
         return
 
@@ -257,7 +260,7 @@ def _prepare_repository(
 
     _notify(progress_callback, f"Atualizando remote origin do bot {bot_label}.")
     _run_command(
-        ["git", "remote", "set-url", "origin", source_url],
+        ["git", "remote", "set-url", "origin", stored_url(source_url)],
         cwd=bot_dir,
         error_prefix="Falha ao atualizar remote origin",
     )
@@ -267,6 +270,7 @@ def _prepare_repository(
         ["git", "fetch", "--all", "--tags", "--prune"],
         cwd=bot_dir,
         error_prefix="Falha ao fazer git fetch",
+        auth_url=source_url,
     )
 
 
@@ -304,6 +308,7 @@ def _checkout_expected_revision(
             ["git", "fetch", "origin", branch],
             cwd=bot_dir,
             error_prefix=f"Falha ao buscar branch {branch}",
+            auth_url=bot.repository_url,
         )
 
         _notify(progress_callback, f"Buscando branch {branch} do bot {bot_label}.")
@@ -328,7 +333,7 @@ def _checkout_expected_revision(
         )
         return
 
-    default_branch = _resolve_remote_default_branch(bot_dir)
+    default_branch = _resolve_remote_default_branch(bot_dir, auth_url=bot.repository_url)
     _notify(progress_callback, f"Forcando branch padrao {default_branch} do bot {bot_label}.")
     _run_command(
         ["git", "checkout", "-B", default_branch, f"origin/{default_branch}"],
@@ -369,7 +374,7 @@ def _force_clean_worktree(
     )
 
 
-def _resolve_remote_default_branch(bot_dir: Path) -> str:
+def _resolve_remote_default_branch(bot_dir: Path, auth_url: str | None = None) -> str:
     try:
         result = _run_command(
             ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
@@ -381,6 +386,7 @@ def _resolve_remote_default_branch(bot_dir: Path) -> str:
             ["git", "remote", "set-head", "origin", "--auto"],
             cwd=bot_dir,
             error_prefix="Falha ao atualizar referencia origin/HEAD",
+            auth_url=auth_url,
         )
         result = _run_command(
             ["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
@@ -401,6 +407,7 @@ def _sync_submodules(
     bot_dir: Path,
     progress_callback: ProgressCallback | None = None,
     bot_label: str = "bot",
+    auth_url: str | None = None,
 ) -> None:
     gitmodules = bot_dir / ".gitmodules"
     if not gitmodules.exists():
@@ -417,6 +424,7 @@ def _sync_submodules(
         ["git", "submodule", "update", "--init", "--recursive", "--force"],
         cwd=bot_dir,
         error_prefix="Falha ao atualizar submodules",
+        auth_url=auth_url,
     )
 
 
@@ -424,6 +432,7 @@ def git_pull_for_auto_update(
     bot_dir: Path,
     branch: str | None = None,
     progress_callback: ProgressCallback | None = None,
+    source_url: str | None = None,
 ) -> str | None:
     """Faz fetch + reset para o HEAD remoto e retorna o novo commit hash."""
     if not bot_dir.exists() or not (bot_dir / ".git").exists():
@@ -435,9 +444,10 @@ def git_pull_for_auto_update(
         ["git", "fetch", "--all", "--tags", "--prune"],
         cwd=bot_dir,
         error_prefix="auto_update: falha ao buscar atualizacoes",
+        auth_url=source_url,
     )
 
-    target_branch = branch or _resolve_remote_default_branch(bot_dir)
+    target_branch = branch or _resolve_remote_default_branch(bot_dir, auth_url=source_url)
 
     _run_command(
         ["git", "checkout", "-B", target_branch, f"origin/{target_branch}"],
@@ -548,9 +558,13 @@ def _run_command(
     cwd: Path | None,
     error_prefix: str,
     timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT_SECONDS,
+    auth_url: str | None = None,
 ) -> subprocess.CompletedProcess:
     # A mensagem de erro vai para log, task e painel: nunca com o token da URL de clone.
     error_prefix = mask_url_credentials(error_prefix)
+    # S9: com a chave git_auth ligada, o token entra por cabeçalho só neste comando (sem chave: nada muda).
+    if auth_url and command and command[0] == "git":
+        command = ["git", *auth_args(auth_url), *command[1:]]
     try:
         result = subprocess.run(
             command,
