@@ -69,10 +69,12 @@ def pending(directory: Path | None = None) -> int:
         return 0
 
 
-def flush(send, directory: Path | None = None, log=None) -> int:
-    """Reenvia o que está guardado. `send(task_id, payload)` levanta se falhar. Devolve quantos foram aceitos. Nunca levanta."""
+def flush(send, directory: Path | None = None, log=None, max_sends: int = 1) -> int:
+    """Reenvia o que está guardado, no máximo `max_sends` por chamada (o envio roda na thread do batimento e um servidor
+    lento não pode atrasar o batimento). `send(task_id, payload)` levanta se falhar. Devolve quantos foram aceitos. Nunca levanta."""
     log = log or logger
     done = 0
+    attempts = 0
     try:
         files = sorted((directory or OUTBOX_DIR).glob("finish_*.json"))
     except Exception:  # noqa: BLE001
@@ -85,11 +87,14 @@ def flush(send, directory: Path | None = None, log=None) -> int:
                 path.unlink(missing_ok=True)
                 log.warning("Fim da task %s descartado da caixa de saída (mais de 3 dias).", task_id)
                 continue
+            if attempts >= max_sends:
+                break
+            attempts += 1
             try:
                 send(task_id, data["payload"])
             except Exception as exc:  # noqa: BLE001
-                if should_queue(exc):
-                    continue  # ainda sem rede: tenta no próximo batimento
+                if should_queue(exc) or isinstance(exc, AuthenticationError):
+                    break  # sem rede ou token em renovação: guarda e tenta no próximo batimento (sem insistir nos outros)
                 log.warning("Backend recusou o fim da task %s guardado (%s); descartado.", task_id, exc)
             path.unlink(missing_ok=True)
             done += 1

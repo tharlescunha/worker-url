@@ -295,6 +295,12 @@ def main() -> int:
     except Exception:
         logger.exception("Falha na limpeza de robôs órfãos na partida")
 
+    # Fins de task guardados por queda de rede entram antes da recuperação de partida (que marca como erro o que está aberto).
+    try:
+        task_api.flush_outbox()
+    except Exception:
+        logger.debug("Falha ao reenviar a caixa de saída na partida", exc_info=True)
+
     recover_runner_startup_tasks(task_api, runner, logger)
 
     # Antes de pegar qualquer task, carrega a lista de bots vinculados (rápido, não instala).

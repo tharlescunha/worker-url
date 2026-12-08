@@ -148,3 +148,35 @@ class TransientRejectionTests(unittest.TestCase):
             self.assertTrue(outbox.should_queue(ApiRequestError(text)), text)
         for text in ("HTTP 400: x", "HTTP 404: x", "HTTP 409: x", "HTTP 422: x"):
             self.assertFalse(outbox.should_queue(ApiRequestError(text)), text)
+
+
+class FlushLimitTests(unittest.TestCase):
+    def test_um_envio_por_chamada_e_para_na_primeira_falha(self):
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for n in (1, 2, 3):
+                outbox.enqueue(n, {"status": "finished"}, d)
+            sent = []
+            self.assertEqual(1, outbox.flush(lambda t, p: sent.append(t), d))
+            self.assertEqual(1, len(sent))
+            self.assertEqual(2, outbox.pending(d))
+
+            def fail(t, p):
+                sent.append(t)
+                raise ApiRequestError("Erro POST: caiu")
+
+            sent.clear()
+            self.assertEqual(0, outbox.flush(fail, d, max_sends=5))
+            self.assertEqual(1, len(sent))  # não insiste nos outros depois da primeira falha
+            self.assertEqual(2, outbox.pending(d))
+
+    def test_401_mantem_o_arquivo(self):
+        with TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            outbox.enqueue(5, {"status": "finished"}, d)
+
+            def unauthorized(t, p):
+                raise AuthenticationError("expirado")
+
+            outbox.flush(unauthorized, d)
+            self.assertEqual(1, outbox.pending(d))
