@@ -140,3 +140,11 @@ class MachineHealthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TransientRejectionTests(unittest.TestCase):
+    def test_408_425_429_ficam_guardados_e_outros_4xx_nao(self):
+        for text in ("HTTP 408: x", "HTTP 425: x", "HTTP 429: limite"):
+            self.assertTrue(outbox.should_queue(ApiRequestError(text)), text)
+        for text in ("HTTP 400: x", "HTTP 404: x", "HTTP 409: x", "HTTP 422: x"):
+            self.assertFalse(outbox.should_queue(ApiRequestError(text)), text)

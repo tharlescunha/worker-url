@@ -21,7 +21,8 @@ logger = logging.getLogger("orkaflow.outbox")
 
 OUTBOX_DIR = RUNTIME_DIR / "outbox"
 MAX_AGE_SECONDS = 3 * 24 * 3600
-_REJECTED = re.compile(r"^HTTP 4\d\d")
+# 408 (tempo esgotado), 425 e 429 (limite de chamadas) são passageiros: o fim fica guardado e é reenviado.
+_REJECTED = re.compile(r"^HTTP 4(?!08|25|29)\d\d")
 
 
 def enabled() -> bool:
@@ -47,6 +48,8 @@ def enqueue(task_id: int, payload: dict, directory: Path | None = None) -> bool:
         target = _file(task_id, directory)
         target.parent.mkdir(parents=True, exist_ok=True)
         clean = {k: v for k, v in payload.items() if k not in ("uuid", "token")}
+        if isinstance(clean.get("final_message"), str):
+            clean["final_message"] = clean["final_message"][:4000]  # não guarda traceback gigante em disco
         tmp = target.with_suffix(".tmp")
         tmp.write_text(
             json.dumps({"task_id": int(task_id), "queued_at": time.time(), "payload": clean}, ensure_ascii=False),
