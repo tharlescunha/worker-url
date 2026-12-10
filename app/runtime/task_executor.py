@@ -27,6 +27,7 @@ from app.core.constants import (
 )
 from app.core.http_client import HttpClient
 from app.core.json_store import load_model, save_model
+from app.core.osplatform import venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
 from app.runtime import robot_guard, screen_check
@@ -221,7 +222,7 @@ def execute_task(
         bot_running = bot_usage.running(bot.bot_id)
         bot_running.__enter__()
 
-        python_exe = Path(bot.venv_path) / "Scripts" / "python.exe"
+        python_exe = venv_python(bot.venv_path)
         # O entrypoint vem do backend: só roda se ficar dentro da pasta do robô (nada de "..\..\x.py" nem caminho absoluto).
         try:
             entrypoint = resolve_inside(Path(bot.local_path), bot.entrypoint or "main.py", "Entrypoint do bot")

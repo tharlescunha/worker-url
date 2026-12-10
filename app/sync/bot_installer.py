@@ -12,6 +12,7 @@ from app.core.config_models import BotRegistryItem
 from app.core.constants import BOTS_DIR, VENVS_DIR
 from app.core.exceptions import BotInstallError
 from app.core.log_masking import mask_url_credentials
+from app.core import osplatform
 from app.core.paths import resolve_inside
 from app.sync.git_auth import auth_args, stored_url, unsafe_url_reason
 from app.sync.maestro_install import ensure_maestro_in_venv
@@ -554,7 +555,7 @@ def _sha256_file(file_path: Path) -> str:
 
 
 def _venv_python(venv_dir: Path) -> Path:
-    return venv_dir / "Scripts" / "python.exe"
+    return osplatform.venv_python(venv_dir)
 
 
 def _run_command(
