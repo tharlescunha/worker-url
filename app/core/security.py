@@ -20,6 +20,8 @@ import ctypes
 from ctypes import wintypes
 
 
+PLAIN_PREFIX = "plain:"  # só existe fora do Windows; um valor DPAPI em base64 nunca começa assim ("plain:" tem ':')
+
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
 CRYPTPROTECT_LOCAL_MACHINE = 0x04
 
@@ -57,7 +59,8 @@ def protect_text(plain_text: str) -> str:
         return ""
 
     if not hasattr(ctypes, "windll"):
-        raise RuntimeError("DPAPI só existe no Windows; fora dele o arquivo fica protegido por permissão (0600).")
+        # Sem DPAPI (Linux): o texto vai com um prefixo e o arquivo fica só para o dono (0600, ver json_store).
+        return PLAIN_PREFIX + base64.b64encode(plain_text.encode("utf-8")).decode("utf-8")
 
     data = plain_text.encode("utf-8")
     blob_in = _bytes_to_blob(data)
@@ -94,8 +97,11 @@ def unprotect_text(encrypted_base64: str) -> str:
     if not encrypted_base64:
         return ""
 
+    if encrypted_base64.startswith(PLAIN_PREFIX):
+        return base64.b64decode(encrypted_base64[len(PLAIN_PREFIX):].encode("utf-8")).decode("utf-8")
+
     if not hasattr(ctypes, "windll"):
-        raise RuntimeError("DPAPI só existe no Windows; fora dele o arquivo fica protegido por permissão (0600).")
+        raise RuntimeError("Valor protegido por DPAPI não pode ser lido fora do Windows; registre o worker de novo.")
 
     encrypted_bytes = base64.b64decode(encrypted_base64.encode("utf-8"))
     blob_in = _bytes_to_blob(encrypted_bytes)

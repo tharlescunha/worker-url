@@ -44,6 +44,19 @@ class CleanupOutsideWindowsTests(unittest.TestCase):
         run.assert_not_called()
 
 
+class TokenWithoutDpapiTests(unittest.TestCase):
+    def test_round_trip_without_windows_api(self):
+        from types import SimpleNamespace
+
+        from app.core import security
+
+        with mock.patch.object(security, "ctypes", SimpleNamespace()):
+            stored = security.protect_text("segredo-123")
+            self.assertTrue(stored.startswith("plain:"))
+            self.assertNotIn("segredo-123", stored)
+            self.assertEqual(security.unprotect_text(stored), "segredo-123")
+
+
 class JsonStorePermissionTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "permissão POSIX")
     def test_token_files_are_saved_for_the_owner_only(self):
