@@ -16,6 +16,7 @@ import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.core import osplatform
 from app.runtime import cleanup
 
 ME = "AROEIRA\\rpa.um"
@@ -48,7 +49,8 @@ class FlagTests(unittest.TestCase):
 
 class DispatchTests(unittest.TestCase):
     def test_flag_off_uses_the_old_taskkill(self):
-        with mock.patch.object(cleanup, "session_isolation_enabled", return_value=False), \
+        with mock.patch.object(osplatform, "IS_WINDOWS", True), \
+             mock.patch.object(cleanup, "session_isolation_enabled", return_value=False), \
              mock.patch.object(cleanup.subprocess, "run") as run, \
              mock.patch.object(cleanup, "kill_image_in_my_session") as mine:
             run.return_value = mock.Mock(returncode=0)
@@ -57,7 +59,8 @@ class DispatchTests(unittest.TestCase):
             mine.assert_not_called()
 
     def test_flag_on_never_calls_taskkill(self):
-        with mock.patch.object(cleanup, "session_isolation_enabled", return_value=True), \
+        with mock.patch.object(osplatform, "IS_WINDOWS", True), \
+             mock.patch.object(cleanup, "session_isolation_enabled", return_value=True), \
              mock.patch.object(cleanup.subprocess, "run") as run, \
              mock.patch.object(cleanup, "kill_image_in_my_session", return_value=True) as mine:
             self.assertTrue(cleanup.kill_image("sap*"))

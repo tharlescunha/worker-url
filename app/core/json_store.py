@@ -33,6 +33,9 @@ def save_model(file_path: Path, model: BaseModel) -> None:
     tmp_path = file_path.with_suffix(f"{file_path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp_path.write_text(content, encoding="utf-8")
+        if os.name != "nt":
+            # Fora do Windows não há DPAPI: tokens (auth.json, runner.json) ficam só para o dono do processo.
+            os.chmod(tmp_path, 0o600)
         # Atomic replace — garante que arquivo nunca fica corrompido a meio escrita
         # No Windows o destino pode estar momentaneamente em uso (outra gravacao, antivirus): repete algumas vezes.
         for attempt in range(8):

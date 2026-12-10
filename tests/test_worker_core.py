@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.core import osplatform
 from app.core.config_models import BotRegistryItem, RunnerConfigData, RunnerData
 from app.core.exceptions import AuthenticationError, ForbiddenError
 from app.core.http_client import HttpClient
@@ -232,8 +233,9 @@ class NeedsInstallTests(unittest.TestCase):
             bot = BotRegistryItem(bot_id="1", name="MeuBot")
             bot_dir, venv_dir = bi.resolve_bot_install_paths(bot)
             bot_dir.mkdir(parents=True)
-            (venv_dir / "Scripts").mkdir(parents=True)
-            (venv_dir / "Scripts" / "python.exe").write_text("")
+            venv_python = osplatform.venv_python(venv_dir)
+            venv_python.parent.mkdir(parents=True)
+            venv_python.write_text("")
 
             bot.local_path = str(bot_dir)
             bot.venv_path = str(venv_dir)

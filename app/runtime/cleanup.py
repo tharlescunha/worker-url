@@ -29,6 +29,7 @@ import subprocess
 import threading
 from dataclasses import dataclass, field
 
+from app.core import osplatform
 from app.core.constants import CONFIG_DIR
 
 CLEANUP_RULES_FILE = CONFIG_DIR / "cleanup_rules.json"
@@ -243,6 +244,9 @@ def kill_image_in_my_session(image_name: str) -> bool:
 
 def kill_image(image_name: str) -> bool:
     """Encerra os processos com esse nome (aceita curinga) e seus filhos. True se matou algum."""
+    if not osplatform.IS_WINDOWS:
+        # Limpeza por nome de imagem (SAP, CIGAM, Citrix) é coisa de máquina Windows; em container o processo morre junto.
+        return False
     if session_isolation_enabled():
         return kill_image_in_my_session(image_name)
     result = subprocess.run(

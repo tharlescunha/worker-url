@@ -11,6 +11,7 @@ from app.core.constants import (
     TOOLS_DIR,
     VENVS_DIR,
 )
+from app.core.osplatform import IS_WINDOWS
 
 
 REQUIRED_DIRS = [
@@ -70,6 +71,10 @@ def resolve_inside(base: Path, relative: str, what: str = "caminho") -> Path:
     worker executar (ou instalar) um arquivo fora da pasta do robô. Caminho normal (``main.py``, ``src/main.py``)
     não muda em nada; só o que escapa da pasta é recusado.
     """
+    if not IS_WINDOWS:
+        # O backend e quem cadastra o robô usam "src\main.py". No Windows a barra invertida já é separador; no Linux
+        # ela seria um caractere de nome de arquivo e "..\x.py" passaria como se estivesse dentro da pasta.
+        relative = str(relative).replace("\\", "/")
     base_resolved = Path(base).resolve()
     candidate = (base_resolved / relative).resolve()
     try:

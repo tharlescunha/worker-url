@@ -83,6 +83,7 @@ class RulesTests(_RulesFileCase):
         self.assertEqual(rules[0].processes, ["meusap.exe"])
 
 
+@unittest.skipUnless(sys.platform == "win32", "limpeza por nome de imagem (taskkill) é só do Windows")
 class KillTests(_RulesFileCase):
     def setUp(self):
         super().setUp()

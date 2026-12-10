@@ -1,0 +1,60 @@
+"""Guardas de plataforma (fase 1b): o que muda fora do Windows sem mexer no Windows."""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.core import osplatform, paths  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
+
+from app.core.json_store import save_model  # noqa: E402
+from app.runtime import cleanup  # noqa: E402
+
+
+class ResolveInsideOnLinuxTests(unittest.TestCase):
+    """Fora do Windows a barra invertida do cadastro do robô continua sendo separador de pasta."""
+
+    def test_backslash_paths_resolve_inside_the_folder(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(paths, "IS_WINDOWS", False):
+            resolved = paths.resolve_inside(Path(tmp), "src\\run.py")
+            self.assertEqual(resolved, (Path(tmp).resolve() / "src" / "run.py"))
+
+    def test_backslash_escape_is_still_refused(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(paths, "IS_WINDOWS", False):
+            with self.assertRaises(ValueError):
+                paths.resolve_inside(Path(tmp), "..\\fora.py")
+
+    def test_windows_path_handling_is_untouched(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(paths, "IS_WINDOWS", True):
+            self.assertEqual(paths.resolve_inside(Path(tmp), "main.py"), Path(tmp).resolve() / "main.py")
+
+
+class CleanupOutsideWindowsTests(unittest.TestCase):
+    def test_kill_image_does_nothing_and_never_runs_taskkill(self):
+        with mock.patch.object(osplatform, "IS_WINDOWS", False), mock.patch.object(cleanup.subprocess, "run") as run:
+            self.assertFalse(cleanup.kill_image("sap*"))
+        run.assert_not_called()
+
+
+class JsonStorePermissionTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "permissão POSIX")
+    def test_token_files_are_saved_for_the_owner_only(self):
+        class Secret(BaseModel):
+            valor: str
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "auth.json"
+            save_model(target, Secret(valor="x"))
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()

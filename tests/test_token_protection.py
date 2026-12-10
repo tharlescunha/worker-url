@@ -50,6 +50,7 @@ class RoundTripTests(unittest.TestCase):
         raw, loaded = self._save_load(False)
         self.assertEqual((raw, loaded), ("segredo-123", "segredo-123"))
 
+    @unittest.skipUnless(sys.platform == "win32", "DPAPI só existe no Windows")
     def test_flag_on_writes_protected_and_reads_back_the_real_token(self):
         raw, loaded = self._save_load(True)  # DPAPI real, só em memória
         self.assertTrue(raw.startswith("dpapi:"))
