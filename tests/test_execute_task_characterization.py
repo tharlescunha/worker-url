@@ -30,8 +30,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "maestro"))
 
+from app.core import osplatform  # noqa: E402
 from app.core.config_models import BotRegistryItem  # noqa: E402
 from app.runtime import task_executor as te  # noqa: E402
+
+# Final do caminho do python da venv no sistema atual: "Scripts\python.exe" no Windows, "bin/python" no Linux.
+VENV_PYTHON_SUFFIX = os.path.join(*osplatform.venv_python("x").parts[1:])
 
 LOGGER = logging.getLogger("test-exec-characterization")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -85,7 +89,7 @@ POPEN_SEEN: list[dict] = []  # argumentos do Popen do robô, como o worker os mo
 
 def _popen_with_current_python(command, **kwargs):
     """Troca só o python da venv (que não existe de verdade) pelo interpretador atual; o resto é o Popen real."""
-    if command and str(command[0]).endswith(os.path.join("Scripts", "python.exe")):
+    if command and str(command[0]).endswith(VENV_PYTHON_SUFFIX):
         POPEN_SEEN.append({"command": list(command), **kwargs})
         command = [sys.executable, *command[1:]]
         kwargs["creationflags"] = NO_WINDOW  # sem janela de console piscando durante os testes
@@ -104,8 +108,9 @@ class ExecuteTaskCase(unittest.TestCase):
         self.venv_dir = root / "venv"
         self.tmp_dir.mkdir()
         self.bot_dir.mkdir()
-        (self.venv_dir / "Scripts").mkdir(parents=True)
-        (self.venv_dir / "Scripts" / "python.exe").write_bytes(b"")
+        venv_python = osplatform.venv_python(self.venv_dir)
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_bytes(b"")
         self.bot = BotRegistryItem(
             bot_id="1",
             name="bot-teste",
