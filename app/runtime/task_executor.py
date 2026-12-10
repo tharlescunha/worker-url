@@ -27,7 +27,7 @@ from app.core.constants import (
 )
 from app.core.http_client import HttpClient
 from app.core.json_store import load_model, save_model
-from app.core.osplatform import venv_python
+from app.core.osplatform import robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
 from app.runtime import robot_guard, screen_check
@@ -335,7 +335,7 @@ def execute_task(
             env=env,
             shell=False,
             bufsize=1,
-            creationflags=subprocess.CREATE_NEW_CONSOLE,
+            creationflags=robot_creationflags(),
         )
 
         # M1: o robô (e tudo que ele abrir) entra num Job Object e o PID vai para a lista de órfãos. Falha não afeta a task.

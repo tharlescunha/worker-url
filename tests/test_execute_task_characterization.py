@@ -80,9 +80,13 @@ class RecordingApi:
         return "\n".join(str((args, kwargs)) for n, args, kwargs in self.calls if n in LOG_CALLS)
 
 
+POPEN_SEEN: list[dict] = []  # argumentos do Popen do robô, como o worker os montou (antes de qualquer troca)
+
+
 def _popen_with_current_python(command, **kwargs):
     """Troca só o python da venv (que não existe de verdade) pelo interpretador atual; o resto é o Popen real."""
     if command and str(command[0]).endswith(os.path.join("Scripts", "python.exe")):
+        POPEN_SEEN.append({"command": list(command), **kwargs})
         command = [sys.executable, *command[1:]]
         kwargs["creationflags"] = NO_WINDOW  # sem janela de console piscando durante os testes
     return REAL_POPEN(command, **kwargs)
@@ -112,6 +116,7 @@ class ExecuteTaskCase(unittest.TestCase):
         )
         self.shots = {"acquired": 0, "released": 0}
         self.cleanup_calls: list[dict] = []
+        POPEN_SEEN.clear()
 
         patches = [
             mock.patch.object(te, "TMP_DIR", self.tmp_dir),
@@ -185,6 +190,20 @@ class SuccessTests(ExecuteTaskCase):
         self.assertEqual(self.shots, {"acquired": 1, "released": 1})
         self.assertEqual(self.cleanup_calls, [], "sucesso não dispara a limpeza pós-falha")
         self.assert_temp_files_removed()
+
+    @unittest.skipUnless(sys.platform == "win32", "comportamento do Windows")
+    def test_robot_is_started_the_windows_way(self):
+        """Congela os argumentos do Popen do robô no Windows: console próprio, python da venv e cwd na pasta do bot."""
+        self.write_robot("print('x')\n")
+        self.run_task()
+        (seen,) = POPEN_SEEN
+        self.assertEqual(seen["creationflags"], subprocess.CREATE_NEW_CONSOLE)
+        self.assertEqual(seen["command"][0], str(self.venv_dir / "Scripts" / "python.exe"))
+        self.assertEqual(Path(seen["command"][1]).resolve(), (self.bot_dir / "main.py").resolve())
+        self.assertEqual(Path(seen["command"][2]).name, f"task_{self.TASK_ID}.json")
+        self.assertEqual(seen["cwd"], str(self.bot_dir))
+        self.assertIs(seen["shell"], False)
+        self.assertEqual((seen["encoding"], seen["bufsize"]), ("utf-8", 1))
 
     def test_without_result_file_result_json_is_none(self):
         self.write_robot("print('sem resultado')\n")
