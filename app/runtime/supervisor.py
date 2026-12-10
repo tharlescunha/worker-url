@@ -21,6 +21,7 @@ import sys
 import time
 from datetime import datetime
 
+from app.core.osplatform import kill_process_tree
 from app.core.constants import (
     PULSE_FILE,
     SUPERVISOR_STALL_LIMIT_SECONDS,
@@ -39,13 +40,7 @@ def _log(message: str) -> None:
 
 
 def _kill_tree(pid: int) -> None:
-    subprocess.run(
-        ["taskkill", "/F", "/T", "/PID", str(pid)],
-        capture_output=True,
-        text=True,
-        shell=False,
-        check=False,
-    )
+    kill_process_tree(pid)
 
 
 def _pulse_age_seconds(started_at: float) -> float:

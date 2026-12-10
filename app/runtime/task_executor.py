@@ -27,7 +27,7 @@ from app.core.constants import (
 )
 from app.core.http_client import HttpClient
 from app.core.json_store import load_model, save_model
-from app.core.osplatform import robot_creationflags, venv_python
+from app.core.osplatform import kill_process_tree, robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
 from app.runtime import robot_guard, screen_check
@@ -1888,13 +1888,7 @@ def _kill_process_tree(pid: int) -> None:
         robot_guard.terminate_robot_job(pid)
     except Exception:  # noqa: BLE001
         pass
-    subprocess.run(
-        ["taskkill", "/F", "/T", "/PID", str(pid)],
-        capture_output=True,
-        text=True,
-        shell=False,
-        check=False,
-    )
+    kill_process_tree(pid)
 
 
 def _avg_or_none(values: list[float]) -> float | None:
