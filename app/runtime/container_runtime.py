@@ -196,6 +196,23 @@ def remove_container(name: str, engine_name: str | None = None) -> None:
         pass
 
 
+def container_gone(name: str, engine_name: str | None = None) -> bool:
+    """True só com certeza de que o container não existe mais (`container exists` sai com 1). Erro ou dúvida = False:
+    quem pergunta não deve liberar um usuário de serviço com o container possivelmente vivo."""
+    try:
+        result = subprocess.run(
+            [engine_name or engine(), "container", "exists", name],
+            capture_output=True,
+            text=True,
+            shell=False,
+            check=False,
+            timeout=60,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    return result.returncode == 1
+
+
 def register(pid: int, name: str) -> None:
     with _registry_lock:
         _by_pid[int(pid)] = name

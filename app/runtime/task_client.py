@@ -27,6 +27,9 @@ ITEMS_TASK_PATH = "/api/v1/worker/tasks/{task_id}/items"
 QUEUE_CLAIM_PATH = "/api/v1/worker/tasks/{task_id}/queue/claim"
 HEARTBEAT_PATH = "/api/v1/worker/heartbeat/"
 RESOLVE_CREDENTIAL_PATH = "/api/v1/worker/credentials/{credential_id}/resolve"
+POOL_ACQUIRE_PATH = "/api/v1/worker/credential-pools/acquire"
+POOL_RENEW_PATH = "/api/v1/worker/credential-pools/tasks/{task_id}/renew"
+POOL_RELEASED_PATH = "/api/v1/worker/credential-pools/tasks/{task_id}/released"
 TASK_ENV_PATH = "/api/v1/worker/tasks/{task_id}/env"
 SCREENSHOT_PATH = "/api/v1/worker/screenshot/"
 AUTO_VERSION_PATH = "/api/v1/worker/bot-versions/auto"
@@ -488,6 +491,29 @@ class TaskApiClient:
             RESOLVE_CREDENTIAL_PATH.format(credential_id=credential_id),
             payload,
         )
+
+    def acquire_pool_credential(
+        self,
+        *,
+        task_id: int,
+        pool_id: int | None = None,
+        system: str | None = None,
+    ) -> dict:
+        """Pede uma credencial livre do pool. `found=false` = nenhum usuário livre agora."""
+        payload = self._auth_payload()
+        payload["task_id"] = int(task_id)
+        if pool_id is not None:
+            payload["pool_id"] = int(pool_id)
+        if system:
+            payload["system"] = system
+        return self.client.post(POOL_ACQUIRE_PATH, payload)
+
+    def renew_pool_lease(self, task_id: int) -> dict:
+        return self.client.post(POOL_RENEW_PATH.format(task_id=task_id), self._auth_payload())
+
+    def confirm_pool_released(self, task_id: int) -> dict:
+        """O container da task foi destruído: o usuário pode voltar a ficar livre."""
+        return self.client.post(POOL_RELEASED_PATH.format(task_id=task_id), self._auth_payload())
 
     def send_runtime_event(
         self,

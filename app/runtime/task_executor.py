@@ -30,7 +30,7 @@ from app.core.json_store import load_model, save_model
 from app.core.osplatform import kill_process_tree, robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
-from app.runtime import container_build, container_frames, container_runtime, robot_guard, screen_check
+from app.runtime import container_build, container_frames, container_runtime, credential_pool, robot_guard, screen_check
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -101,6 +101,8 @@ class CredentialResolution:
     credential_id: int | None = None
     keys: list[str] = field(default_factory=list)
     secrets: list[str] = field(default_factory=list)
+    # Pool de credenciais: preenchido assim que o usuário é reservado, para a task SEMPRE conseguir liberá-lo no fim.
+    pool_task_id: int | None = None
 
     def register(self, credential_id: int, keys: list[str], values: dict) -> None:
         self.credential_id = int(credential_id)
@@ -175,6 +177,8 @@ def execute_task(
     container_run: container_runtime.RunDir | None = None
     container_name = ""
     frame_reporter: container_frames.FrameReporter | None = None
+    credential_resolution: CredentialResolution | None = None
+    lease_keeper: credential_pool.LeaseKeeper | None = None
 
     execution_started_at = datetime.now(UTC)
     bot_name_for_cleanup = ""
@@ -258,6 +262,10 @@ def execute_task(
             logger=logger,
             resolution=credential_resolution,
         )
+
+        if credential_resolution.pool_task_id is not None:
+            lease_keeper = credential_pool.LeaseKeeper(api, task_id, logger)
+            lease_keeper.start()
 
         task_file = _write_task_payload_file(
             task_data=prepared_task_data,
@@ -789,8 +797,16 @@ def execute_task(
             except Exception:
                 logger.exception("Falha ao finalizar o envio de quadros | task_id=%s", task_id)
 
+        if lease_keeper is not None:
+            lease_keeper.stop()
+
         if container_run is not None:
             container_run.remove()
+
+        # Usuário do pool: só volta a ficar livre na hora com o container comprovadamente destruído.
+        if credential_resolution is not None and credential_resolution.pool_task_id is not None:
+            gone = True if not container_name else container_runtime.container_gone(container_name)
+            credential_pool.confirm_released(api, task_id, logger, container_gone=gone)
 
         _cleanup_maestro_screenshots(maestro_state, logger)
 
@@ -1450,6 +1466,17 @@ def _resolve_parameter_for_execution(
 
     credential_id = dados_acesso.get("credential_id")
     itens = dados_acesso.get("itens")
+    pool = dados_acesso.get("credential_pool")
+
+    if pool and not credential_id and isinstance(itens, dict) and itens and task_id is not None:
+        # Pool de credenciais: o worker reserva um usuário livre e segue o caminho de sempre com o id reservado.
+        if resolution is not None:
+            resolution.pool_task_id = task_id  # antes de pedir: se algo falhar no meio, o fim ainda libera
+        try:
+            credential_id = credential_pool.acquire(api, task_id, pool, logger)
+        except Exception as exc:
+            logger.exception("Falha ao reservar usuário no pool de credenciais | pool=%s erro=%s", pool, exc)
+            raise RuntimeError(f"Não foi possível reservar um usuário no pool de credenciais ({pool}): {exc}") from exc
 
     if not credential_id or not isinstance(itens, dict) or not itens:
         return param
