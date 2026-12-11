@@ -275,10 +275,26 @@ def execute_task(
             lease_keeper = credential_pool.LeaseKeeper(api, task_id, logger)
             lease_keeper.start()
 
-        task_file = _write_task_payload_file(
-            task_data=prepared_task_data,
-            execution_mode=execution_mode,
-        )
+        if container_spec is not None:
+            # Container: a pasta da execução nasce antes e o task.json (com a senha) é escrito direto nela. Em tmpfs
+            # (RAM) quando o servidor tem; nunca passa pela pasta temporária do disco.
+            secret_dir = container_runtime.secret_base()
+            if secret_dir is None:
+                logger.warning(
+                    "Sem tmpfs para os segredos da task (%s): usando o disco do servidor, como antes", task_id
+                )
+            container_run = container_runtime.RunDir.create(task_id, secret_base_dir=secret_dir)
+            task_file = _write_task_payload_file(
+                task_data=prepared_task_data,
+                execution_mode=execution_mode,
+                directory=container_run.in_dir,
+                file_name="task.json",
+            )
+        else:
+            task_file = _write_task_payload_file(
+                task_data=prepared_task_data,
+                execution_mode=execution_mode,
+            )
         result_file = _build_result_file_path(task_id)
 
         api.update_status(
@@ -338,8 +354,9 @@ def execute_task(
 
         if container_spec is not None:
             # Pasta da execução: in/ (somente leitura para o robô) e out/ (escrita), no mesmo caminho dentro e fora.
-            container_run = container_runtime.RunDir.create(task_id)
-            task_file = container_run.adopt(task_file, "task.json")
+            if container_run is None:  # segurança: normalmente já foi criada junto com o task.json
+                container_run = container_runtime.RunDir.create(task_id)
+                task_file = container_run.adopt(task_file, "task.json")
             result_file = container_run.out_dir / "result.json"
             stop_file = container_run.in_dir / "stop"
             if queue_file is not None:
@@ -1803,16 +1820,19 @@ def _warn_result_json_ignored(
         logger.exception("Falha ao registrar aviso de result_json | task_id=%s", task_id)
 
 
-def _write_task_payload_file(task_data: dict, execution_mode: str) -> Path:
-    TMP_DIR.mkdir(parents=True, exist_ok=True)
+def _write_task_payload_file(
+    task_data: dict, execution_mode: str, directory: Path | None = None, file_name: str | None = None
+) -> Path:
+    target_dir = directory or TMP_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
 
     task_id = task_data.get("task_id") or task_data.get("id")
 
     if not task_id:
         raise RuntimeError(f"task_id não encontrado no payload da task: {task_data}")
 
-    task_file = TMP_DIR / f"task_{task_id}.json"
-    temp_file = TMP_DIR / f"task_{task_id}.json.tmp"
+    task_file = target_dir / (file_name or f"task_{task_id}.json")
+    temp_file = target_dir / f"{task_file.name}.tmp"
     raw_parameters = task_data.get("parameters") or []
     parameters = raw_parameters if isinstance(raw_parameters, list) else []
     parameters = _sort_parameters_for_bot(parameters)

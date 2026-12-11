@@ -54,15 +54,59 @@ class ContainerSpec:
     pids: int = DEFAULT_PIDS
 
 
+SECRET_DIR_ENV = "ORKAFLOW_SECRET_DIR"
+DEFAULT_SECRET_DIR = "/dev/shm/orkaflow-run"
+_TMPFS_TYPES = ("tmpfs", "ramfs")
+
+
+def _filesystem_type(path: Path, mounts_text: str) -> str | None:
+    """Tipo do sistema de arquivos onde `path` mora, pelo ponto de montagem mais específico de /proc/mounts."""
+    best_len, best_type = -1, None
+    target = Path(path).as_posix()
+    for line in mounts_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount_point = parts[1].replace("\\040", " ")
+        if target == mount_point or target.startswith(mount_point.rstrip("/") + "/") or mount_point == "/":
+            if len(mount_point) > best_len:
+                best_len, best_type = len(mount_point), parts[2]
+    return best_type
+
+
+def secret_base(mounts_text: str | None = None) -> Path | None:
+    """Pasta em RAM (tmpfs) para o que tem segredo (task.json com a senha, fila). None = não há como garantir RAM:
+    quem chama cai no disco, como era antes, e avisa. Só Linux."""
+    if IS_WINDOWS:
+        return None
+    candidate = Path(os.environ.get(SECRET_DIR_ENV, "").strip() or DEFAULT_SECRET_DIR)
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        os.chmod(candidate, 0o700)
+        if mounts_text is None:
+            mounts_text = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace")
+        if _filesystem_type(candidate.resolve(), mounts_text) not in _TMPFS_TYPES:
+            return None
+        probe = candidate / ".probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return candidate
+    except OSError:
+        return None
+
+
 @dataclass(frozen=True)
 class RunDir:
-    """Pasta da execução: ``in/`` (task, fila, sinal de parada; o robô só lê) e ``out/`` (resultado, anexos)."""
+    """Pasta da execução: ``in/`` (task, fila, sinal de parada; o robô só lê) e ``out/`` (resultado, anexos).
+
+    Com ``secret_root`` (tmpfs), ``in/`` mora na RAM: a senha da task nunca encosta no disco do servidor."""
 
     root: Path
+    secret_root: Path | None = None
 
     @property
     def in_dir(self) -> Path:
-        return self.root / "in"
+        return (self.secret_root or self.root) / "in"
 
     @property
     def out_dir(self) -> Path:
@@ -74,23 +118,35 @@ class RunDir:
         return self.root / "cid"
 
     @classmethod
-    def create(cls, task_id: int, base: Path | None = None) -> "RunDir":
+    def create(cls, task_id: int, base: Path | None = None, secret_base_dir: Path | None = None) -> "RunDir":
         root = (base or TMP_DIR) / "run" / f"task_{task_id}"
         if root.exists():
             shutil.rmtree(root, ignore_errors=True)
-        run = cls(root)
+        secret_root = None
+        if secret_base_dir is not None:
+            secret_root = Path(secret_base_dir) / f"task_{task_id}"
+            if secret_root.exists():
+                shutil.rmtree(secret_root, ignore_errors=True)
+        run = cls(root, secret_root)
         run.in_dir.mkdir(parents=True, exist_ok=True)
+        if secret_root is not None:
+            os.chmod(run.in_dir, 0o700)
         run.out_dir.mkdir(parents=True, exist_ok=True)
         return run
 
     def adopt(self, source: Path, name: str) -> Path:
         """Move um arquivo já escrito pelo worker para ``in/`` e devolve o novo caminho."""
         target = self.in_dir / name
-        os.replace(source, target)
+        try:
+            os.replace(source, target)
+        except OSError:  # outro sistema de arquivos (ex.: disco -> tmpfs): copia e apaga
+            shutil.move(str(source), str(target))
         return target
 
     def remove(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
+        if self.secret_root is not None:
+            shutil.rmtree(self.secret_root, ignore_errors=True)
 
 
 def container_mode_enabled() -> bool:
