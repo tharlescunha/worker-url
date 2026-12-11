@@ -155,6 +155,17 @@ class ManagerCapacityTests(unittest.TestCase):
         self.assertEqual(manager.background_limit(), 5)
         self.assertEqual(manager.foreground_limit(), 1)
 
+    def test_container_mode_raises_the_background_cap_to_20(self):
+        from unittest import mock
+
+        manager, _, _ = self._manager(99)
+        with mock.patch("app.runtime.container_runtime.container_mode_enabled", return_value=True):
+            self.assertEqual(manager.background_limit(), 20)
+            manager.runner.config.max_concurrency = 8
+            self.assertEqual(manager.background_limit(), 8)  # respeita o configurado abaixo do teto
+        manager.runner.config.max_concurrency = 99
+        self.assertEqual(manager.background_limit(), 5)  # fora do modo container nada muda
+
     def test_many_background_plus_one_foreground(self):
         manager, started, _ = self._manager(3)
 

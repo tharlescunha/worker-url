@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from app.core.config_models import RunnerData
 from app.core.constants import (
+    CONTAINER_BACKGROUND_CONCURRENCY_CAP,
     EXECUTION_MODE_BACKGROUND,
     EXECUTION_MODE_FOREGROUND,
     MAX_BACKGROUND_CONCURRENCY_CAP,
@@ -52,7 +53,15 @@ class TaskExecutionManager:
 
     def background_limit(self) -> int:
         configured = int(self.runner.config.max_concurrency or 1)
-        return max(1, min(configured, MAX_BACKGROUND_CONCURRENCY_CAP))
+        # Só o modo container (Linux, ligado por configuração) tem o teto maior; Windows e o resto seguem em 5.
+        from app.runtime import container_runtime
+
+        cap = (
+            CONTAINER_BACKGROUND_CONCURRENCY_CAP
+            if container_runtime.container_mode_enabled()
+            else MAX_BACKGROUND_CONCURRENCY_CAP
+        )
+        return max(1, min(configured, cap))
 
     def foreground_limit(self) -> int:
         return MAX_FOREGROUND_CONCURRENCY

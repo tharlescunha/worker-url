@@ -46,6 +46,8 @@ RUNTIME_EVENT_TYPE_FOREGROUND_SESSION = "foreground_session_warning"
 # Concorrência: até N tasks background (N vem da config do runner, teto abaixo)
 # e no máximo 1 foreground por vez. Foreground roda junto com background.
 MAX_BACKGROUND_CONCURRENCY_CAP = 5
+# Servidor Linux em modo container: o limite é de CPU/memória, não de tela. O backend aplica o mesmo teto (runner Linux).
+CONTAINER_BACKGROUND_CONCURRENCY_CAP = 20
 MAX_FOREGROUND_CONCURRENCY = 1
 
 # Pulso de vida lido pelo supervisor: se parar de ser atualizado, o worker é reiniciado.
