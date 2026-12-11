@@ -399,7 +399,9 @@ def execute_task(
 
         if container_name:
             # Container: mede o cgroup do container (o processo cliente do engine quase não consome nada).
-            telemetry_collector = ContainerTelemetryCollector(process.pid, container_name)
+            telemetry_collector = ContainerTelemetryCollector(
+                process.pid, container_name, cidfile=container_run.cidfile if container_run else None
+            )
             net_before = None  # rede da máquina não é a do container; fica sem o dado em vez de mentir
         else:
             telemetry_collector = ProcessTelemetryCollector(process.pid)
@@ -929,15 +931,19 @@ class ProcessTelemetryCollector:
 class ContainerTelemetryCollector(ProcessTelemetryCollector):
     """Mesmo formato de telemetria, medido no cgroup do container: CPU (100 = um núcleo), memória e pico."""
 
-    def __init__(self, pid: int, container_name: str, interval_seconds: float = 1.0) -> None:
+    def __init__(self, pid: int, container_name: str, interval_seconds: float = 1.0, cidfile: Path | None = None) -> None:
         super().__init__(pid, interval_seconds)
         self.container_name = container_name
+        self.cidfile = cidfile
 
     def _run(self) -> None:
         try:
             cgroup = None
             while cgroup is None and not self._stop_event.is_set():
-                cgroup = container_runtime.cgroup_dir(self.container_name)
+                if self.cidfile is not None:
+                    cgroup = container_runtime.cgroup_dir_from_cid(self.cidfile)
+                if cgroup is None and self.cidfile is None:
+                    cgroup = container_runtime.cgroup_dir(self.container_name)
                 if cgroup is None:
                     self._stop_event.wait(1.0)
             if cgroup is None:

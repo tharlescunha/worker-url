@@ -68,6 +68,11 @@ class RunDir:
     def out_dir(self) -> Path:
         return self.root / "out"
 
+    @property
+    def cidfile(self) -> Path:
+        """Arquivo onde o engine grava o id do container (fora de in/ e out/: o robô não o vê)."""
+        return self.root / "cid"
+
     @classmethod
     def create(cls, task_id: int, base: Path | None = None) -> "RunDir":
         root = (base or TMP_DIR) / "run" / f"task_{task_id}"
@@ -142,6 +147,7 @@ def build_run_command(
         "run",
         "--rm",
         "--name", name,
+        "--cidfile", str(run.cidfile),
         "--label", f"{LABEL_PREFIX}.runner={runner_uuid}",
         "--label", f"{LABEL_PREFIX}.task={int(task_id)}",
         "--init",
@@ -265,12 +271,31 @@ def reconcile_on_startup(runner_uuid: str, logger, base: Path | None = None) -> 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
+def cgroup_dir_from_cid(cidfile: Path, root: Path | None = None) -> Path | None:
+    """Acha o cgroup pelo id do container (sem chamar o engine, que no início do container pode levar dezenas de
+    segundos). Rootless: .../libpod-<id>.scope; rootful: .../libpod-<id>.scope em system.slice."""
+    try:
+        cid = cidfile.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not cid or not all(c in "0123456789abcdef" for c in cid.lower()):
+        return None
+    base = root or CGROUP_ROOT
+    for pattern in (f"user.slice/user-*.slice/user@*.service/user.slice/libpod-{cid}.scope",
+                    f"machine.slice/libpod-{cid}.scope", f"system.slice/libpod-{cid}.scope",
+                    f"**/libpod-{cid}.scope"):
+        for match in base.glob(pattern):
+            if match.is_dir():
+                return match
+    return None
+
+
 def cgroup_dir(name: str) -> Path | None:
-    """Pasta cgroup do container (vazia até ele começar a rodar)."""
+    """Pasta cgroup do container pelo engine (plano B; pode demorar). Vazia até o container começar a rodar."""
     try:
         result = subprocess.run(
             [engine(), "inspect", "-f", "{{.State.CgroupPath}}", name],
-            capture_output=True, text=True, shell=False, check=False, timeout=30,
+            capture_output=True, text=True, shell=False, check=False, timeout=120,
         )
     except Exception:  # noqa: BLE001
         return None

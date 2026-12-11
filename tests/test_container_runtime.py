@@ -164,6 +164,32 @@ class CgroupTelemetryTests(unittest.TestCase):
         with mock.patch.object(cr.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="\n", stderr="")):
             self.assertIsNone(cr.cgroup_dir("orka-x-1"))
 
+    def test_cgroup_is_found_by_container_id_without_calling_the_engine(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(cr.subprocess, "run") as run:
+            root = Path(tmp)
+            cid = "ab12" * 16
+            scope = root / "user.slice" / "user-1000.slice" / "user@1000.service" / "user.slice" / f"libpod-{cid}.scope"
+            scope.mkdir(parents=True)
+            cidfile = root / "cid"
+            cidfile.write_text(cid + "\n", encoding="utf-8")
+            self.assertEqual(cr.cgroup_dir_from_cid(cidfile, root), scope)
+            run.assert_not_called()
+
+    def test_cidfile_missing_or_garbage_gives_none(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(cr.cgroup_dir_from_cid(root / "nao-existe", root))
+            (root / "cid").write_text("../../etc", encoding="utf-8")
+            self.assertIsNone(cr.cgroup_dir_from_cid(root / "cid", root))
+
+    def test_run_command_asks_the_engine_for_a_cidfile(self):
+        with TemporaryDirectory() as tmp:
+            run = cr.RunDir.create(3, base=Path(tmp))
+            cmd = cr.build_run_command(spec=_spec(), name="n", run=run, runner_uuid="u", task_id=3,
+                                       env_names=[], command=["python", "x.py"], engine_name="podman")
+        self.assertIn("--cidfile", cmd)
+        self.assertEqual(cmd[cmd.index("--cidfile") + 1], str(run.cidfile))
+
 
 if __name__ == "__main__":
     unittest.main()
