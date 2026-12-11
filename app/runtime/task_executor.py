@@ -30,7 +30,7 @@ from app.core.json_store import load_model, save_model
 from app.core.osplatform import kill_process_tree, robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
-from app.runtime import container_runtime, robot_guard, screen_check
+from app.runtime import container_build, container_runtime, robot_guard, screen_check
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -214,6 +214,8 @@ def execute_task(
 
         # Modo container (só Linux, ligado por configuração e com imagem cadastrada): o bot vem pronto na imagem.
         container_spec = container_runtime.spec_for_bot(bot)
+        if container_spec is None and container_build.build_enabled():
+            container_spec = _build_container_spec(bot, api, task_id, logger)
         if container_spec is None:
             bot = _ensure_bot_ready(
                 bot,
@@ -1937,6 +1939,17 @@ def _raise_if_remote_stop_requested(
         _request_graceful_stop(process, stop_file, logger, task_id, GRACEFUL_STOP_SECONDS)
     _kill_process_tree(process.pid)
     raise TaskStopRequested(remote_status or "stop_requested")
+
+
+def _build_container_spec(bot, api, task_id: int, logger) -> container_runtime.ContainerSpec:
+    """Imagem da versão do bot (construída uma vez por commit). Falha vira erro da task, com o motivo."""
+    try:
+        tag = container_build.ensure_image(
+            bot, progress=lambda message: _send_worker_task_log(api, task_id, logger, message)
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Não foi possível preparar a imagem do bot: {exc}") from exc
+    return container_runtime.ContainerSpec(image=tag)
 
 
 def _graceful_before_kill(process: subprocess.Popen, stop_file: Path | None, logger, task_id: int) -> None:
