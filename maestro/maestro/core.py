@@ -27,6 +27,10 @@ ENV_RESULT_FILE = "ORKAFLOW_RESULT_FILE"
 ENV_TASK_ID = "ORKAFLOW_TASK_ID"
 ENV_STOP_FILE = "ORKAFLOW_STOP_FILE"
 ENV_QUEUE_FILE = "ORKAFLOW_QUEUE_FILE"
+ENV_OUT_DIR = "ORKAFLOW_OUT_DIR"
+# Quadro que o painel mostra como "tela" do robô em container (o worker lê o último que existir em out/).
+FRAME_MAX_BYTES = 8 * 1024 * 1024
+FRAME_FORMATS = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"))
 
 LOCAL_TASK_FILE = "task.json"
 LOCAL_RESULT_FILE = "resultado.json"
@@ -264,6 +268,41 @@ class Maestro:
         self._emit({"type": protocol.EVENT_SCREENSHOT, "path": str(target), "description": protocol.shorten(description, 200)})
         return target
 
+    def frame(self, image: "bytes | str | os.PathLike[str]") -> bool:
+        """Em container (sem tela do host): grava o quadro ATUAL do robô para o painel mostrar como a tela da task.
+
+        Aceita os bytes de ``page.screenshot()`` (Playwright/Selenium) ou o caminho de uma imagem PNG/JPEG/WebP.
+        Chame de vez em quando (a cada etapa); o painel mostra o último e só envia se mudou. Fora de container
+        (sem ``ORKAFLOW_OUT_DIR``) não faz nada e devolve False, então o mesmo robô roda em qualquer lugar."""
+        out_dir = os.environ.get(ENV_OUT_DIR)
+        if not out_dir:
+            return False
+        try:
+            data = bytes(image) if isinstance(image, (bytes, bytearray)) else Path(image).read_bytes()
+        except (OSError, TypeError, ValueError):
+            self.warning("Quadro da tela não pôde ser lido.")
+            return False
+        extension = next((ext for magic, ext in FRAME_FORMATS if data.startswith(magic)), None)
+        if extension is None and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            extension = "webp"
+        if extension is None or not data or len(data) > FRAME_MAX_BYTES:
+            self.warning("Quadro da tela ignorado: precisa ser PNG, JPEG ou WebP de até 8 MB.")
+            return False
+        try:
+            folder = Path(out_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            target = folder / f"screen.{extension}"
+            temp = folder / f".screen.{extension}.tmp"
+            temp.write_bytes(data)
+            os.replace(temp, target)  # atômico: o worker nunca lê um arquivo pela metade
+            for other in ("png", "jpg", "jpeg", "webp"):
+                if other != extension:
+                    (folder / f"screen.{other}").unlink(missing_ok=True)  # não deixa quadro velho de outro formato
+        except OSError:
+            self.warning("Não foi possível gravar o quadro da tela.")
+            return False
+        return True
+
     def item(self, ref: Any, status: str = "success", message: str | None = None) -> None:
         """Registra o resultado de UM item processado (pedido, nota, linha...). Aparece na tela da task, item a item.
 
@@ -484,6 +523,8 @@ class Maestro:
     def _screenshot_path(self, seq: int) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         task_part = self._task.id if self._task.id is not None else "local"
+        if os.environ.get(ENV_OUT_DIR):
+            return Path(os.environ[ENV_OUT_DIR]) / f"maestro_shot_{task_part}_{seq}_{stamp}.png"  # in/ é só leitura
         if self.producao and self._task_file is not None and os.environ.get(ENV_TASK_FILE):
             return self._task_file.parent / f"maestro_shot_{task_part}_{seq}_{stamp}.png"
         return self._local_base_dir() / LOCAL_SCREENSHOT_DIR / f"shot_{seq}_{stamp}.png"

@@ -31,3 +31,17 @@ A fonte é a pasta `maestro/` do repositório do worker (`orkaflow-worker`), que
 ```bash
 git subtree push --prefix=maestro https://github.com/tharlescunha/maestro.git main
 ```
+
+## Robô em container: a tela da task
+
+Em container não existe tela do servidor para capturar. O robô que usa navegador (Playwright, Selenium) manda o quadro
+atual com `maestro.frame(...)` a cada etapa importante, e o painel mostra o último como a tela da task:
+
+```python
+with maestro:
+    page.goto(url)
+    maestro.frame(page.screenshot())   # bytes PNG/JPEG, ou o caminho de uma imagem; até 8 MB
+```
+
+Fora de container a chamada não faz nada (devolve `False`), então o mesmo robô roda em qualquer lugar. O painel só
+envia o quadro quando ele mudou.
