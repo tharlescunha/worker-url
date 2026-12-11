@@ -33,6 +33,7 @@ from app.runtime import cleanup as process_cleanup
 from app.runtime import (
     container_build,
     container_frames,
+    container_guard,
     container_reporter,
     container_runtime,
     credential_pool,
@@ -185,6 +186,7 @@ def execute_task(
     container_run: container_runtime.RunDir | None = None
     container_name = ""
     frame_reporter: container_frames.FrameReporter | None = None
+    out_guard: container_guard.OutDirGuard | None = None
     credential_resolution: CredentialResolution | None = None
     lease_keeper: credential_pool.LeaseKeeper | None = None
 
@@ -429,6 +431,21 @@ def execute_task(
             # Em container não há tela do host: o print é o último quadro que o robô grava em out/.
             frame_reporter = container_frames.FrameReporter(api, container_run.out_dir, logger)
             frame_reporter.start()
+
+            def _out_exceeded(size: int, limit: int, _name=container_name, _task=task_id) -> None:
+                _send_worker_task_log(
+                    api, _task, logger,
+                    f"A pasta de saída do container passou de {limit // (1024 * 1024)} MB "
+                    f"({size // (1024 * 1024)} MB): container encerrado para proteger o disco do servidor.",
+                    level=LOG_LEVEL_ERROR,
+                )
+                container_runtime.kill_container(_name)  # sem carência: o disco está enchendo agora
+                container_runtime.remove_container(_name)
+
+            out_guard = container_guard.OutDirGuard(
+                container_run.out_dir, container_guard.out_limit_bytes(), _out_exceeded
+            )
+            out_guard.start()
 
         if container_name:
             # Container: mede o cgroup do container (o processo cliente do engine quase não consome nada).
@@ -825,6 +842,8 @@ def execute_task(
             except Exception:
                 logger.warning("Não foi possível remover o arquivo temporário de resultado: %s", result_file)
 
+        if out_guard is not None:
+            out_guard.stop()
         if frame_reporter is not None:
             try:
                 frame_reporter.stop(send_final=True)

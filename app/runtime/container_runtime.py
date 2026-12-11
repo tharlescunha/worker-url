@@ -237,6 +237,17 @@ def client_env(container_env: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def kill_container(name: str, engine_name: str | None = None) -> None:
+    """SIGKILL imediato, sem carência: para quando cada segundo custa (disco enchendo). Nunca levanta."""
+    try:
+        subprocess.run(
+            [engine_name or engine(), "kill", "-s", "KILL", name],
+            capture_output=True, text=True, shell=False, check=False, timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def remove_container(name: str, engine_name: str | None = None) -> None:
     """Destrói o container (qualquer estado). Nunca levanta."""
     try:
