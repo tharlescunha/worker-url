@@ -11,7 +11,7 @@ User=@USER@
 Environment=ORKAFLOW_BASE_DIR=@BASE@
 WorkingDirectory=@BASE@/bots/worker-runtime
 # Atualiza codigo e dependencias antes de cada (re)inicio, como o .bat faz.
-ExecStartPre=@BASE@/bots/worker-runtime/linux/atualizar_worker.sh
+ExecStartPre=/bin/bash @BASE@/bots/worker-runtime/linux/atualizar_worker.sh
 # O supervisor como processo principal mantem a atualizacao pelo painel e a troca de token funcionando.
 ExecStart=@BASE@/venvs/worker-runtime/bin/python -m app.runtime.supervisor
 Restart=always
