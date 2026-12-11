@@ -16,6 +16,8 @@ Códigos de saída: 0 = filho terminou, 10 = reiniciado por travamento,
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -60,6 +62,16 @@ def run() -> int:
         PULSE_FILE.unlink(missing_ok=True)
     except OSError:
         pass
+
+    if os.name != "nt":
+        # systemd para o serviço com SIGTERM: mesmo caminho do Ctrl+C (espera o filho, que também recebe o sinal).
+        def _on_sigterm(_signum, _frame):
+            raise KeyboardInterrupt
+
+        try:
+            signal.signal(signal.SIGTERM, _on_sigterm)
+        except ValueError:
+            pass
 
     started_at = time.time()
     _log("Iniciando worker...")

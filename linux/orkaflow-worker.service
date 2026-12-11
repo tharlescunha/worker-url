@@ -1,0 +1,25 @@
+# Servico do worker no Linux (systemd --user ou de sistema). Gerado por instalar_servico.sh: os caminhos
+# @BASE@ e @USER@ sao preenchidos na instalacao.
+[Unit]
+Description=OrkaFlow Worker (Regente)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Environment=ORKAFLOW_BASE_DIR=@BASE@
+WorkingDirectory=@BASE@/bots/worker-runtime
+# Atualiza codigo e dependencias antes de cada (re)inicio, como o .bat faz.
+ExecStartPre=@BASE@/bots/worker-runtime/linux/atualizar_worker.sh
+# O supervisor como processo principal mantem a atualizacao pelo painel e a troca de token funcionando.
+ExecStart=@BASE@/venvs/worker-runtime/bin/python -m app.runtime.supervisor
+Restart=always
+RestartSec=10
+# 130 = parada pedida pelo usuario/SIGTERM: nao reinicia.
+SuccessExitStatus=130
+RestartPreventExitStatus=130
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
