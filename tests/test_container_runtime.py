@@ -100,5 +100,44 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(env, {"PATH": "/bin", "XDG_RUNTIME_DIR": "/run/user/1", "ORKAFLOW_TASK_ID": "7"})
 
 
+class StopAndReconcileTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+
+        def fake_run(cmd, **kw):
+            self.calls.append(cmd)
+            out = "orka-abc-1\norka-abc-2\n" if cmd[1] == "ps" else ""
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        self.patch = mock.patch.object(cr.subprocess, "run", side_effect=fake_run)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_stop_for_pid_stops_then_removes_the_registered_container(self):
+        cr.register(4242, "orka-abc-9")
+        self.addCleanup(cr.unregister, 4242)
+        self.assertTrue(cr.stop_for_pid(4242, grace_seconds=3))
+        verbs = [c[1] for c in self.calls]
+        self.assertEqual(verbs, ["stop", "rm"])
+        self.assertIn("orka-abc-9", self.calls[0])
+
+    def test_stop_for_pid_ignores_plain_processes(self):
+        self.assertFalse(cr.stop_for_pid(999999))
+        self.assertEqual(self.calls, [])
+
+    def test_reconcile_destroys_only_labelled_orphans_and_clears_run_dirs(self):
+        import logging
+
+        with TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "run" / "task_5"
+            stale.mkdir(parents=True)
+            removed = cr.reconcile_on_startup("uuid-1", logging.getLogger("t"), base=Path(tmp))
+            self.assertFalse(stale.exists())
+        self.assertEqual(removed, ["orka-abc-1", "orka-abc-2"])
+        ps = self.calls[0]
+        self.assertIn("label=orkaflow.runner=uuid-1", ps)
+        self.assertEqual([c[1] for c in self.calls].count("rm"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

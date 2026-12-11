@@ -307,6 +307,16 @@ def main() -> int:
     except Exception:
         logger.exception("Falha na limpeza de robôs órfãos na partida")
 
+    # Modo container: containers órfãos deste runner são parados e destruídos ANTES de o backend liberar os locks.
+    try:
+        from app.runtime import container_runtime
+
+        if container_runtime.container_mode_enabled():
+            removed = container_runtime.reconcile_on_startup(runner.uuid, logger)
+            logger.warning("Reconciliação de containers na partida | destruídos=%s", len(removed))
+    except Exception:
+        logger.exception("Falha na reconciliação de containers na partida")
+
     # Fins de task guardados por queda de rede entram antes da recuperação de partida (que marca como erro o que está aberto).
     try:
         task_api.flush_outbox()

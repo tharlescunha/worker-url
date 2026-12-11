@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +38,10 @@ LABEL_PREFIX = "orkaflow"
 
 # Variáveis do worker que o cliente do engine precisa (Podman rootless usa XDG_RUNTIME_DIR). Nada além disso herda.
 _CLIENT_ENV_NAMES = ("PATH", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL", "TMPDIR")
+
+
+_registry_lock = threading.Lock()
+_by_pid: dict[int, str] = {}  # pid do cliente do engine -> nome do container
 
 
 @dataclass(frozen=True)
@@ -183,3 +188,73 @@ def remove_container(name: str, engine_name: str | None = None) -> None:
         )
     except Exception:  # noqa: BLE001
         pass
+
+
+def register(pid: int, name: str) -> None:
+    with _registry_lock:
+        _by_pid[int(pid)] = name
+
+
+def unregister(pid: int) -> None:
+    with _registry_lock:
+        _by_pid.pop(int(pid), None)
+
+
+def is_container(pid: int) -> bool:
+    with _registry_lock:
+        return int(pid) in _by_pid
+
+
+def stop_for_pid(pid: int, grace_seconds: int = 10) -> bool:
+    """Segundo tempo da parada: SIGTERM ao container (o --init repassa ao robô) e, passada a carência, SIGKILL.
+
+    Devolve True se o pid era de um container. Nunca levanta.
+    """
+    with _registry_lock:
+        name = _by_pid.get(int(pid))
+    if not name:
+        return False
+    try:
+        subprocess.run(
+            [engine(), "stop", "-t", str(int(grace_seconds)), name],
+            capture_output=True, text=True, shell=False, check=False, timeout=grace_seconds + 30,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    remove_container(name)
+    return True
+
+
+def list_orphans(runner_uuid: str, engine_name: str | None = None) -> list[str]:
+    """Containers deste runner que sobraram (worker reiniciado no meio de uma task)."""
+    try:
+        result = subprocess.run(
+            [engine_name or engine(), "ps", "-a", "--filter", f"label={LABEL_PREFIX}.runner={runner_uuid}",
+             "--format", "{{.Names}}"],
+            capture_output=True, text=True, shell=False, check=False, timeout=60,
+        )
+    except Exception:  # noqa: BLE001
+        return []
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def reconcile_on_startup(runner_uuid: str, logger, base: Path | None = None) -> list[str]:
+    """Antes do primeiro ``next``: para (com carência) e destrói os containers órfãos deste runner e apaga as pastas
+    de execução. Só mexe no que tem o label do runner. O backend já recoloca na fila a task dos órfãos."""
+    removed: list[str] = []
+    for name in list_orphans(runner_uuid):
+        try:
+            subprocess.run([engine(), "stop", "-t", "10", name], capture_output=True, text=True, shell=False,
+                           check=False, timeout=60)
+        except Exception:  # noqa: BLE001
+            pass
+        remove_container(name)
+        removed.append(name)
+        logger.warning("Container órfão destruído na partida | nome=%s", name)
+    run_root = (base or TMP_DIR) / "run"
+    if run_root.exists():
+        for child in run_root.iterdir():
+            shutil.rmtree(child, ignore_errors=True)
+    return removed

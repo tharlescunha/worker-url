@@ -387,6 +387,8 @@ def execute_task(
 
         # M1: o robô (e tudo que ele abrir) entra num Job Object e o PID vai para a lista de órfãos. Falha não afeta a task.
         robot_guard.register_robot(process)
+        if container_name:
+            container_runtime.register(process.pid, container_name)
 
         telemetry_collector = ProcessTelemetryCollector(process.pid)
         telemetry_collector.start()
@@ -732,6 +734,7 @@ def execute_task(
             container_runtime.remove_container(container_name)
 
         if process is not None:
+            container_runtime.unregister(process.pid)
             robot_guard.release_robot(process.pid)
 
         if execution_mode == EXECUTION_MODE_FOREGROUND:
@@ -1936,7 +1939,16 @@ def _raise_if_remote_stop_requested(
     raise TaskStopRequested(remote_status or "stop_requested")
 
 
+def _graceful_before_kill(process: subprocess.Popen, stop_file: Path | None, logger, task_id: int) -> None:
+    """Em container, timeout e inatividade também dão a carência antes de matar (prende menos sessão em sistemas
+    com login). Fora do container nada muda: continua matando direto."""
+    if container_runtime.is_container(process.pid):
+        _request_graceful_stop(process, stop_file, logger, task_id, GRACEFUL_STOP_SECONDS)
+
+
 def _kill_process_tree(pid: int) -> None:
+    # Container: SIGTERM ao container, carência e SIGKILL (o cliente do engine morrer não encerra o container).
+    container_runtime.stop_for_pid(pid)
     # Primeiro o Job Object (pega até os processos órfãos do robô); o taskkill /T de sempre continua como reforço.
     try:
         robot_guard.terminate_robot_job(pid)
@@ -2162,10 +2174,12 @@ def _consume_process_output_live(
                 break
 
             if time.time() - start_time > timeout_seconds:
+                _graceful_before_kill(process, stop_file, logger, task_id)
                 _kill_process_tree(process.pid)
                 raise subprocess.TimeoutExpired(process.args, timeout_seconds)
 
             if time.time() - last_output_at > inactivity_timeout_seconds:
+                _graceful_before_kill(process, stop_file, logger, task_id)
                 _kill_process_tree(process.pid)
                 raise TaskInactivityTimeout(process.args, inactivity_timeout_seconds)
 
