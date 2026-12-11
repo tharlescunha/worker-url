@@ -29,6 +29,7 @@ HEARTBEAT_PATH = "/api/v1/worker/heartbeat/"
 RESOLVE_CREDENTIAL_PATH = "/api/v1/worker/credentials/{credential_id}/resolve"
 POOL_ACQUIRE_PATH = "/api/v1/worker/credential-pools/acquire"
 POOL_RENEW_PATH = "/api/v1/worker/credential-pools/tasks/{task_id}/renew"
+CONTAINERS_REPORT_PATH = "/api/v1/worker/containers/report"
 POOL_RELEASED_PATH = "/api/v1/worker/credential-pools/tasks/{task_id}/released"
 TASK_ENV_PATH = "/api/v1/worker/tasks/{task_id}/env"
 SCREENSHOT_PATH = "/api/v1/worker/screenshot/"
@@ -514,6 +515,13 @@ class TaskApiClient:
     def confirm_pool_released(self, task_id: int) -> dict:
         """O container da task foi destruído: o usuário pode voltar a ficar livre."""
         return self.client.post(POOL_RELEASED_PATH.format(task_id=task_id), self._auth_payload())
+
+    def report_containers(self, containers: list[dict], replace: bool = False) -> dict:
+        """Informa os containers vivos (e os destruídos desde o último aviso). Só metadado."""
+        payload = self._auth_payload()
+        payload["containers"] = containers
+        payload["replace"] = replace
+        return self.client.post(CONTAINERS_REPORT_PATH, payload)
 
     def send_runtime_event(
         self,

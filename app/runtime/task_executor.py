@@ -30,7 +30,15 @@ from app.core.json_store import load_model, save_model
 from app.core.osplatform import kill_process_tree, robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
-from app.runtime import container_build, container_frames, container_runtime, credential_pool, robot_guard, screen_check
+from app.runtime import (
+    container_build,
+    container_frames,
+    container_reporter,
+    container_runtime,
+    credential_pool,
+    robot_guard,
+    screen_check,
+)
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -411,6 +419,14 @@ def execute_task(
                 process.pid, container_name, cidfile=container_run.cidfile if container_run else None
             )
             net_before = None  # rede da máquina não é a do container; fica sem o dado em vez de mentir
+            _collector = telemetry_collector
+            container_reporter.REGISTRY.add(
+                container_name, task_id, getattr(container_spec, "image", None),
+                sampler=lambda c=_collector: (
+                    c.cpu_samples[-1] if c.cpu_samples else None,
+                    c.process_memory_samples_mb[-1] if c.process_memory_samples_mb else None,
+                ),
+            )
         else:
             telemetry_collector = ProcessTelemetryCollector(process.pid)
         telemetry_collector.start()
@@ -754,6 +770,7 @@ def execute_task(
         if container_name:
             # Matar o cliente do engine não mata o container: destrói pelo nome, em qualquer término.
             container_runtime.remove_container(container_name)
+            container_reporter.REGISTRY.remove(container_name)
 
         if process is not None:
             container_runtime.unregister(process.pid)

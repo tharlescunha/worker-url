@@ -277,6 +277,7 @@ def main() -> int:
         events=events,
     )
 
+    container_reporter_thread = None
     heartbeat = HeartbeatThread(task_api, runner, manager, logger)
     pulse = PulseThread(progress, logger)
     bot_sync = BotSyncThread(client, runner, log_buffer, events, logger)
@@ -314,6 +315,11 @@ def main() -> int:
         if container_runtime.container_mode_enabled():
             removed = container_runtime.reconcile_on_startup(runner.uuid, logger)
             logger.warning("Reconciliação de containers na partida | destruídos=%s", len(removed))
+            # Aviso à aba Containers: só no modo container; falha não afeta nada.
+            from app.runtime.container_reporter import ContainerReporter
+
+            container_reporter_thread = ContainerReporter(task_api, logger)
+            container_reporter_thread.start()
     except Exception:
         logger.exception("Falha na reconciliação de containers na partida")
 
@@ -420,6 +426,8 @@ def main() -> int:
         logger.warning("Worker interrompido pelo usuário (Ctrl+C).")
         return 130
     finally:
+        if container_reporter_thread is not None:
+            container_reporter_thread.stop()
         heartbeat.stop()
         pulse.stop()
         bot_sync.stop()
