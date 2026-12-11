@@ -30,7 +30,7 @@ from app.core.json_store import load_model, save_model
 from app.core.osplatform import kill_process_tree, robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
-from app.runtime import robot_guard, screen_check
+from app.runtime import container_runtime, robot_guard, screen_check
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -171,6 +171,9 @@ def execute_task(
     telemetry_collector: ProcessTelemetryCollector | None = None
     screenshots_acquired = False
     bot_running = None
+    container_spec: container_runtime.ContainerSpec | None = None
+    container_run: container_runtime.RunDir | None = None
+    container_name = ""
 
     execution_started_at = datetime.now(UTC)
     bot_name_for_cleanup = ""
@@ -209,31 +212,41 @@ def execute_task(
             events=events,
         )
 
-        bot = _ensure_bot_ready(
-            bot,
-            api=api,
-            task_id=task_id,
-            logger=logger,
-            events=events,
-        )
+        # Modo container (só Linux, ligado por configuração e com imagem cadastrada): o bot vem pronto na imagem.
+        container_spec = container_runtime.spec_for_bot(bot)
+        if container_spec is None:
+            bot = _ensure_bot_ready(
+                bot,
+                api=api,
+                task_id=task_id,
+                logger=logger,
+                events=events,
+            )
 
         # Marca o bot como "em uso": sync e auto-update não mexem nos arquivos
         # dele enquanto esta execução estiver rodando.
         bot_running = bot_usage.running(bot.bot_id)
         bot_running.__enter__()
 
-        python_exe = venv_python(bot.venv_path)
-        # O entrypoint vem do backend: só roda se ficar dentro da pasta do robô (nada de "..\..\x.py" nem caminho absoluto).
-        try:
-            entrypoint = resolve_inside(Path(bot.local_path), bot.entrypoint or "main.py", "Entrypoint do bot")
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
+        if container_spec is None:
+            python_exe = venv_python(bot.venv_path)
+            # O entrypoint vem do backend: só roda se ficar dentro da pasta do robô (nada de "..\..\x.py" nem caminho absoluto).
+            try:
+                entrypoint = resolve_inside(Path(bot.local_path), bot.entrypoint or "main.py", "Entrypoint do bot")
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
 
-        if not python_exe.exists():
-            raise RuntimeError(f"Python da venv não encontrado: {python_exe}")
+            if not python_exe.exists():
+                raise RuntimeError(f"Python da venv não encontrado: {python_exe}")
 
-        if not entrypoint.exists():
-            raise RuntimeError(f"Entrypoint do bot não encontrado: {entrypoint}")
+            if not entrypoint.exists():
+                raise RuntimeError(f"Entrypoint do bot não encontrado: {entrypoint}")
+        else:
+            # Dentro da imagem o entrypoint é relativo à pasta de trabalho; nunca absoluto nem com "..".
+            try:
+                resolve_inside(Path("/app-check"), bot.entrypoint or "main.py", "Entrypoint do bot")
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
 
         credential_resolution = CredentialResolution()
         prepared_task_data = _prepare_task_data_for_execution(
@@ -300,10 +313,44 @@ def execute_task(
         if queue_file is not None:
             env["ORKAFLOW_QUEUE_FILE"] = str(queue_file)
 
-        command = [str(python_exe), str(entrypoint)]
+        popen_env = env
+        popen_cwd: str | None = str(Path(bot.local_path)) if container_spec is None else None
+
+        if container_spec is not None:
+            # Pasta da execução: in/ (somente leitura para o robô) e out/ (escrita), no mesmo caminho dentro e fora.
+            container_run = container_runtime.RunDir.create(task_id)
+            task_file = container_run.adopt(task_file, "task.json")
+            result_file = container_run.out_dir / "result.json"
+            stop_file = container_run.in_dir / "stop"
+            if queue_file is not None:
+                queue_file = container_run.adopt(queue_file, "queue.json")
+                env["ORKAFLOW_QUEUE_FILE"] = str(queue_file)
+            env["ORKAFLOW_TASK_FILE"] = str(task_file)
+            env["ORKAFLOW_RESULT_FILE"] = str(result_file)
+            env["ORKAFLOW_STOP_FILE"] = str(stop_file)
+            env["ORKAFLOW_OUT_DIR"] = str(container_run.out_dir)
+
+        if container_spec is None:
+            command = [str(python_exe), str(entrypoint)]
+        else:
+            command = [container_spec.python, bot.entrypoint or "main.py"]
         if getattr(bot, "reads_task_file_arg", True):
             # Robô antigo: caminho do JSON em sys.argv[1] (o arquivo e as variáveis ORKAFLOW_* existem sempre).
             command.append(str(task_file))
+
+        if container_spec is not None:
+            container_name = container_runtime.container_name(runner.uuid, task_id)
+            passed = {k: v for k, v in env.items() if k.startswith("ORKAFLOW_") or k in task_env}
+            command = container_runtime.build_run_command(
+                spec=container_spec,
+                name=container_name,
+                run=container_run,
+                runner_uuid=runner.uuid,
+                task_id=task_id,
+                env_names=list(passed),
+                command=command,
+            )
+            popen_env = container_runtime.client_env(passed)
 
         logger.info(
             "Executando task | task_id=%s execution_mode=%s command=%s",
@@ -324,7 +371,7 @@ def execute_task(
 
         process = subprocess.Popen(
             command,
-            cwd=str(Path(bot.local_path)),
+            cwd=popen_cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -332,7 +379,7 @@ def execute_task(
             # surrogateescape guarda os bytes que não são UTF-8 (acentos do console do Windows em cp1252) e o
             # _reader_thread os recupera; com "replace" eles viravam "�". Ver app/runtime/output_encoding.py.
             errors=ROBOT_OUTPUT_ERRORS,
-            env=env,
+            env=popen_env,
             shell=False,
             bufsize=1,
             creationflags=robot_creationflags(),
@@ -680,6 +727,10 @@ def execute_task(
         print(f"Task finalizada com erro | task_id={task_id}")
 
     finally:
+        if container_name:
+            # Matar o cliente do engine não mata o container: destrói pelo nome, em qualquer término.
+            container_runtime.remove_container(container_name)
+
         if process is not None:
             robot_guard.release_robot(process.pid)
 
@@ -714,6 +765,9 @@ def execute_task(
                 result_file.unlink()
             except Exception:
                 logger.warning("Não foi possível remover o arquivo temporário de resultado: %s", result_file)
+
+        if container_run is not None:
+            container_run.remove()
 
         _cleanup_maestro_screenshots(maestro_state, logger)
 

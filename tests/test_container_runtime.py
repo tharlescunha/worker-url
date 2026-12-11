@@ -1,0 +1,104 @@
+"""Modo container (fatias 3a/3b): montagem do comando, pasta da execução e a guarda que mantém o Windows intacto."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.runtime import container_runtime as cr  # noqa: E402
+
+
+def _spec():
+    return cr.ContainerSpec(image="localhost/bot:1")
+
+
+class BuildRunCommandTests(unittest.TestCase):
+    def _cmd(self, tmp, env_names=("ORKAFLOW_TASK_ID", "SENHA_X")):
+        run = cr.RunDir.create(7, base=Path(tmp))
+        cmd = cr.build_run_command(
+            spec=_spec(), name="orka-abc-7", run=run, runner_uuid="uuid-1", task_id=7,
+            env_names=list(env_names), command=["python", "main.py", "x.json"], engine_name="podman",
+        )
+        return cmd, run
+
+    def test_hardening_flags_are_always_present(self):
+        with TemporaryDirectory() as tmp:
+            cmd, _ = self._cmd(tmp)
+        for flag in ("--rm", "--init", "--userns=keep-id", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                     "--read-only", "--log-driver=none"):
+            self.assertIn(flag, cmd)
+        self.assertTrue(any(a.startswith("--memory=") for a in cmd))
+        self.assertTrue(any(a.startswith("--pids-limit=") for a in cmd))
+
+    def test_in_is_read_only_out_is_writable_and_paths_are_identical_inside(self):
+        with TemporaryDirectory() as tmp:
+            cmd, run = self._cmd(tmp)
+        self.assertIn(f"{run.in_dir}:{run.in_dir}:ro", cmd)
+        self.assertIn(f"{run.out_dir}:{run.out_dir}:rw", cmd)
+
+    def test_env_values_never_appear_in_the_command(self):
+        with TemporaryDirectory() as tmp:
+            cmd, _ = self._cmd(tmp)
+        self.assertIn("SENHA_X", cmd)
+        self.assertFalse(any(a.startswith("SENHA_X=") for a in cmd))
+
+    def test_image_comes_before_the_robot_command(self):
+        with TemporaryDirectory() as tmp:
+            cmd, _ = self._cmd(tmp)
+        self.assertEqual(cmd[-4:], ["localhost/bot:1", "python", "main.py", "x.json"])
+
+    def test_labels_identify_runner_and_task(self):
+        with TemporaryDirectory() as tmp:
+            cmd, _ = self._cmd(tmp)
+        self.assertIn("orkaflow.runner=uuid-1", cmd)
+        self.assertIn("orkaflow.task=7", cmd)
+
+
+class RunDirTests(unittest.TestCase):
+    def test_adopt_moves_the_file_into_in(self):
+        with TemporaryDirectory() as tmp:
+            run = cr.RunDir.create(1, base=Path(tmp))
+            src = Path(tmp) / "task_1.json"
+            src.write_text("{}", encoding="utf-8")
+            target = run.adopt(src, "task.json")
+            self.assertEqual(target, run.in_dir / "task.json")
+            self.assertFalse(src.exists())
+            self.assertTrue(target.exists())
+            run.remove()
+            self.assertFalse(run.root.exists())
+
+
+class GuardTests(unittest.TestCase):
+    def test_windows_never_uses_containers(self):
+        with mock.patch.object(cr, "IS_WINDOWS", True), mock.patch.dict(os.environ, {cr.EXECUTOR_ENV: "container"}):
+            self.assertFalse(cr.container_mode_enabled())
+            self.assertIsNone(cr.spec_for_bot(SimpleNamespace(bot_id="1")))
+
+    def test_off_by_default_even_on_linux(self):
+        with mock.patch.object(cr, "IS_WINDOWS", False), mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(cr.container_mode_enabled())
+
+    def test_bot_without_registered_image_keeps_the_normal_path(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(cr, "IS_WINDOWS", False), \
+             mock.patch.dict(os.environ, {cr.EXECUTOR_ENV: "container"}):
+            images = Path(tmp) / "container_images.json"
+            images.write_text(json.dumps({"2": {"image": "x"}}), encoding="utf-8")
+            self.assertIsNone(cr.spec_for_bot(SimpleNamespace(bot_id="1"), images))
+            self.assertEqual(cr.spec_for_bot(SimpleNamespace(bot_id="2"), images).image, "x")
+
+    def test_client_env_does_not_inherit_the_whole_environment(self):
+        with mock.patch.dict(os.environ, {"PATH": "/bin", "AWS_SECRET": "x", "XDG_RUNTIME_DIR": "/run/user/1"}, clear=True):
+            env = cr.client_env({"ORKAFLOW_TASK_ID": "7"})
+        self.assertEqual(env, {"PATH": "/bin", "XDG_RUNTIME_DIR": "/run/user/1", "ORKAFLOW_TASK_ID": "7"})
+
+
+if __name__ == "__main__":
+    unittest.main()

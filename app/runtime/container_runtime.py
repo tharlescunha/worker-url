@@ -1,0 +1,185 @@
+"""
+Execução de robôs em container (Podman/Docker), só no Linux e só quando ligada.
+
+Fatias 3a/3b do plano (docs/PLANO_CONTAINERS_DE_EXECUCAO.md no backend): o container roda uma imagem pronta
+(cadastrada à mão em CONFIG_DIR/container_images.json), com uma pasta por execução montada no MESMO caminho
+absoluto dentro e fora (``in/`` somente leitura, ``out/`` com escrita). Assim as variáveis ORKAFLOW_* e os caminhos
+do Maestro valem sem tradução.
+
+Nada aqui roda no Windows: ``spec_for_bot`` devolve None e o executor segue o caminho de sempre.
+
+Formato de container_images.json::
+
+    {"<bot_id>": {"image": "localhost/meu-bot:abc123", "workdir": "/app", "python": "python",
+                  "memory": "2g", "cpus": "1", "pids": 512}}
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.core.constants import CONFIG_DIR, TMP_DIR
+from app.core.osplatform import IS_WINDOWS
+
+EXECUTOR_ENV = "ORKAFLOW_EXECUTOR"  # "container" liga o modo (definido na unit do serviço)
+ENGINE_ENV = "ORKAFLOW_CONTAINER_ENGINE"  # padrão: podman
+IMAGES_FILE = CONFIG_DIR / "container_images.json"
+
+DEFAULT_MEMORY = "2g"
+DEFAULT_CPUS = "1"
+DEFAULT_PIDS = 512  # conta threads; o Chromium usa centenas
+LABEL_PREFIX = "orkaflow"
+
+# Variáveis do worker que o cliente do engine precisa (Podman rootless usa XDG_RUNTIME_DIR). Nada além disso herda.
+_CLIENT_ENV_NAMES = ("PATH", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL", "TMPDIR")
+
+
+@dataclass(frozen=True)
+class ContainerSpec:
+    image: str
+    workdir: str = "/app"
+    python: str = "python"
+    memory: str = DEFAULT_MEMORY
+    cpus: str = DEFAULT_CPUS
+    pids: int = DEFAULT_PIDS
+
+
+@dataclass(frozen=True)
+class RunDir:
+    """Pasta da execução: ``in/`` (task, fila, sinal de parada; o robô só lê) e ``out/`` (resultado, anexos)."""
+
+    root: Path
+
+    @property
+    def in_dir(self) -> Path:
+        return self.root / "in"
+
+    @property
+    def out_dir(self) -> Path:
+        return self.root / "out"
+
+    @classmethod
+    def create(cls, task_id: int, base: Path | None = None) -> "RunDir":
+        root = (base or TMP_DIR) / "run" / f"task_{task_id}"
+        if root.exists():
+            shutil.rmtree(root, ignore_errors=True)
+        run = cls(root)
+        run.in_dir.mkdir(parents=True, exist_ok=True)
+        run.out_dir.mkdir(parents=True, exist_ok=True)
+        return run
+
+    def adopt(self, source: Path, name: str) -> Path:
+        """Move um arquivo já escrito pelo worker para ``in/`` e devolve o novo caminho."""
+        target = self.in_dir / name
+        os.replace(source, target)
+        return target
+
+    def remove(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def container_mode_enabled() -> bool:
+    return (not IS_WINDOWS) and os.environ.get(EXECUTOR_ENV, "").strip().lower() == "container"
+
+
+def engine() -> str:
+    return os.environ.get(ENGINE_ENV, "").strip() or "podman"
+
+
+def _load_images(path: Path | None = None) -> dict:
+    try:
+        data = json.loads((path or IMAGES_FILE).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def spec_for_bot(bot, images_file: Path | None = None) -> ContainerSpec | None:
+    """Spec do container do bot, ou None (Windows, modo desligado ou bot sem imagem cadastrada)."""
+    if not container_mode_enabled():
+        return None
+    entry = _load_images(images_file).get(str(getattr(bot, "bot_id", "")))
+    if not isinstance(entry, dict) or not str(entry.get("image") or "").strip():
+        return None
+    return ContainerSpec(
+        image=str(entry["image"]).strip(),
+        workdir=str(entry.get("workdir") or "/app"),
+        python=str(entry.get("python") or "python"),
+        memory=str(entry.get("memory") or DEFAULT_MEMORY),
+        cpus=str(entry.get("cpus") or DEFAULT_CPUS),
+        pids=int(entry.get("pids") or DEFAULT_PIDS),
+    )
+
+
+def container_name(runner_uuid: str, task_id: int) -> str:
+    return f"orka-{str(runner_uuid)[:8]}-{int(task_id)}"
+
+
+def build_run_command(
+    *,
+    spec: ContainerSpec,
+    name: str,
+    run: RunDir,
+    runner_uuid: str,
+    task_id: int,
+    env_names: list[str],
+    command: list[str],
+    engine_name: str | None = None,
+) -> list[str]:
+    """Linha de comando do ``podman run``. Valores de variáveis NUNCA entram aqui: ``-e NOME`` herda do cliente."""
+    cmd = [
+        engine_name or engine(),
+        "run",
+        "--rm",
+        "--name", name,
+        "--label", f"{LABEL_PREFIX}.runner={runner_uuid}",
+        "--label", f"{LABEL_PREFIX}.task={int(task_id)}",
+        "--init",
+        "--userns=keep-id",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--tmpfs", "/tmp:rw,mode=1777",
+        "--shm-size=1g",
+        "--log-driver=none",
+        f"--memory={spec.memory}",
+        f"--cpus={spec.cpus}",
+        f"--pids-limit={spec.pids}",
+        "-v", f"{run.in_dir}:{run.in_dir}:ro",
+        "-v", f"{run.out_dir}:{run.out_dir}:rw",
+        "-w", spec.workdir,
+        "-e", "HOME=/tmp",
+        "-e", "PYTHONUNBUFFERED=1",
+    ]
+    for env_name in sorted(set(env_names)):
+        cmd += ["-e", env_name]  # sem "=valor": o engine lê do ambiente do cliente
+    cmd.append(spec.image)
+    cmd += command
+    return cmd
+
+
+def client_env(container_env: dict[str, str]) -> dict[str, str]:
+    """Ambiente do processo cliente: só o que o engine precisa + o que será repassado ao container."""
+    env = {name: os.environ[name] for name in _CLIENT_ENV_NAMES if name in os.environ}
+    env.update(container_env)
+    return env
+
+
+def remove_container(name: str, engine_name: str | None = None) -> None:
+    """Destrói o container (qualquer estado). Nunca levanta."""
+    try:
+        subprocess.run(
+            [engine_name or engine(), "rm", "-f", "-t", "5", name],
+            capture_output=True,
+            text=True,
+            shell=False,
+            check=False,
+            timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        pass
