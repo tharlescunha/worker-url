@@ -203,6 +203,18 @@ def main() -> int:
 
     logger = setup_logging()
 
+    if os.name != "nt":
+        # systemd/containers param o worker com SIGTERM: sai pelo mesmo caminho do Ctrl+C (finally para as threads).
+        import signal
+
+        def _on_sigterm(_signum, _frame):
+            raise KeyboardInterrupt
+
+        try:
+            signal.signal(signal.SIGTERM, _on_sigterm)
+        except ValueError:  # fora da thread principal
+            pass
+
     print("=== ORKAFLOW WORKER ===")
     print(f"Versão {self_update.display_version()} | {describe_session()}")
     print("Deixe este terminal aberto para executar as atividades.")

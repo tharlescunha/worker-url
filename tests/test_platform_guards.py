@@ -44,6 +44,22 @@ class CleanupOutsideWindowsTests(unittest.TestCase):
         run.assert_not_called()
 
 
+class NoDisplayTests(unittest.TestCase):
+    def test_linux_without_display_never_starts_the_screenshot_thread(self):
+        from app.runtime import screenshot_reporter as sr
+
+        with mock.patch.object(sr.os, "name", "posix"), mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(sr, "ScreenshotReporter") as reporter:
+            sr.acquire_screenshots(mock.Mock())
+        reporter.assert_not_called()
+
+    def test_linux_with_display_keeps_capturing(self):
+        from app.runtime import screenshot_reporter as sr
+
+        with mock.patch.object(sr.os, "name", "posix"), mock.patch.dict(os.environ, {"DISPLAY": ":0"}):
+            self.assertTrue(sr.has_display())
+
+
 class TokenWithoutDpapiTests(unittest.TestCase):
     def test_round_trip_without_windows_api(self):
         from types import SimpleNamespace

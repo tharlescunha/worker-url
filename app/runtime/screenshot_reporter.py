@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import threading
 import time
 from io import BytesIO
@@ -137,8 +138,18 @@ _shared_reporter: ScreenshotReporter | None = None
 _shared_refs = 0
 
 
+def has_display() -> bool:
+    """Windows sempre tem tela; no Linux só com X11/Wayland."""
+    if os.name == "nt":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def acquire_screenshots(api: TaskApiClient, logger=None) -> None:
     global _shared_reporter, _shared_refs
+
+    if not has_display():
+        return  # servidor Linux sem tela (container/serviço): não há o que capturar
 
     with _shared_lock:
         _shared_refs += 1
