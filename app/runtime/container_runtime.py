@@ -258,3 +258,48 @@ def reconcile_on_startup(runner_uuid: str, logger, base: Path | None = None) -> 
         for child in run_root.iterdir():
             shutil.rmtree(child, ignore_errors=True)
     return removed
+
+
+# --- Telemetria por container (cgroup v2 do próprio container) -----------------------------------------------
+
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def cgroup_dir(name: str) -> Path | None:
+    """Pasta cgroup do container (vazia até ele começar a rodar)."""
+    try:
+        result = subprocess.run(
+            [engine(), "inspect", "-f", "{{.State.CgroupPath}}", name],
+            capture_output=True, text=True, shell=False, check=False, timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    path = (result.stdout or "").strip()
+    if result.returncode != 0 or not path.startswith("/"):
+        return None
+    candidate = CGROUP_ROOT / path.lstrip("/")
+    return candidate if candidate.is_dir() else None
+
+
+def read_cgroup_sample(cgroup: Path) -> dict:
+    """Uso atual do container: memória (bytes), pico de memória e CPU acumulada (microssegundos). Campo ausente = None."""
+    sample: dict = {"memory_bytes": None, "memory_peak_bytes": None, "cpu_usec": None}
+    for key, filename in (("memory_bytes", "memory.current"), ("memory_peak_bytes", "memory.peak")):
+        try:
+            sample[key] = int((cgroup / filename).read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            pass
+    try:
+        for line in (cgroup / "cpu.stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("usage_usec "):
+                sample["cpu_usec"] = int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return sample
+
+
+def cpu_percent(previous_usec: int, current_usec: int, elapsed_seconds: float) -> float:
+    """100 = um núcleo inteiro ocupado (mesma convenção do podman stats)."""
+    if elapsed_seconds <= 0 or current_usec < previous_usec:
+        return 0.0
+    return round((current_usec - previous_usec) / (elapsed_seconds * 1_000_000) * 100, 3)

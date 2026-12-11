@@ -30,7 +30,7 @@ from app.core.json_store import load_model, save_model
 from app.core.osplatform import kill_process_tree, robot_creationflags, venv_python
 from app.core.paths import resolve_inside
 from app.runtime import cleanup as process_cleanup
-from app.runtime import container_build, container_runtime, robot_guard, screen_check
+from app.runtime import container_build, container_frames, container_runtime, robot_guard, screen_check
 from app.runtime.bot_usage import REGISTRY_LOCK, bot_usage
 from app.runtime.events import EventReporter
 from app.runtime import maestro_events
@@ -174,6 +174,7 @@ def execute_task(
     container_spec: container_runtime.ContainerSpec | None = None
     container_run: container_runtime.RunDir | None = None
     container_name = ""
+    frame_reporter: container_frames.FrameReporter | None = None
 
     execution_started_at = datetime.now(UTC)
     bot_name_for_cleanup = ""
@@ -270,8 +271,9 @@ def execute_task(
             final_message="Task iniciada pelo worker.",
         )
 
-        acquire_screenshots(api, logger)
-        screenshots_acquired = True
+        if container_spec is None:
+            acquire_screenshots(api, logger)
+            screenshots_acquired = True
 
         # Primeiro sinal de vida da execução local: o watchdog do backend usa os logs do worker
         # para saber que a task saiu do "iniciada" e não ficou presa.
@@ -391,8 +393,16 @@ def execute_task(
         robot_guard.register_robot(process)
         if container_name:
             container_runtime.register(process.pid, container_name)
+            # Em container não há tela do host: o print é o último quadro que o robô grava em out/.
+            frame_reporter = container_frames.FrameReporter(api, container_run.out_dir, logger)
+            frame_reporter.start()
 
-        telemetry_collector = ProcessTelemetryCollector(process.pid)
+        if container_name:
+            # Container: mede o cgroup do container (o processo cliente do engine quase não consome nada).
+            telemetry_collector = ContainerTelemetryCollector(process.pid, container_name)
+            net_before = None  # rede da máquina não é a do container; fica sem o dado em vez de mentir
+        else:
+            telemetry_collector = ProcessTelemetryCollector(process.pid)
         telemetry_collector.start()
 
         if process.stdout is None or process.stderr is None:
@@ -771,6 +781,12 @@ def execute_task(
             except Exception:
                 logger.warning("Não foi possível remover o arquivo temporário de resultado: %s", result_file)
 
+        if frame_reporter is not None:
+            try:
+                frame_reporter.stop(send_final=True)
+            except Exception:
+                logger.exception("Falha ao finalizar o envio de quadros | task_id=%s", task_id)
+
         if container_run is not None:
             container_run.remove()
 
@@ -907,6 +923,54 @@ class ProcessTelemetryCollector:
                 time.sleep(self.interval_seconds)
 
         except Exception:
+            return
+
+
+class ContainerTelemetryCollector(ProcessTelemetryCollector):
+    """Mesmo formato de telemetria, medido no cgroup do container: CPU (100 = um núcleo), memória e pico."""
+
+    def __init__(self, pid: int, container_name: str, interval_seconds: float = 1.0) -> None:
+        super().__init__(pid, interval_seconds)
+        self.container_name = container_name
+
+    def _run(self) -> None:
+        try:
+            cgroup = None
+            while cgroup is None and not self._stop_event.is_set():
+                cgroup = container_runtime.cgroup_dir(self.container_name)
+                if cgroup is None:
+                    self._stop_event.wait(1.0)
+            if cgroup is None:
+                return
+
+            previous = container_runtime.read_cgroup_sample(cgroup)
+            previous_at = time.time()
+            peak_bytes = 0
+
+            while not self._stop_event.is_set():
+                self._stop_event.wait(self.interval_seconds)
+                sample = container_runtime.read_cgroup_sample(cgroup)
+                now = time.time()
+                if sample["memory_bytes"] is None and sample["cpu_usec"] is None:
+                    break  # cgroup sumiu: o container terminou
+                if sample["cpu_usec"] is not None and previous["cpu_usec"] is not None:
+                    self.cpu_samples.append(
+                        container_runtime.cpu_percent(previous["cpu_usec"], sample["cpu_usec"], now - previous_at)
+                    )
+                if sample["memory_bytes"] is not None:
+                    self.process_memory_samples_mb.append(round(sample["memory_bytes"] / (1024 * 1024), 3))
+                if sample["memory_peak_bytes"] is not None:
+                    peak_bytes = max(peak_bytes, sample["memory_peak_bytes"])
+                try:
+                    self.memory_machine_samples_mb.append(round(psutil.virtual_memory().used / (1024 * 1024), 3))
+                except Exception:  # noqa: BLE001
+                    pass
+                previous, previous_at = sample, now
+
+            if peak_bytes:
+                # O pico do kernel pode ser maior que qualquer amostra: entra como última amostra.
+                self.process_memory_samples_mb.append(round(peak_bytes / (1024 * 1024), 3))
+        except Exception:  # noqa: BLE001
             return
 
 

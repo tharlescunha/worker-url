@@ -139,5 +139,31 @@ class StopAndReconcileTests(unittest.TestCase):
         self.assertEqual([c[1] for c in self.calls].count("rm"), 2)
 
 
+class CgroupTelemetryTests(unittest.TestCase):
+    def test_reads_memory_peak_and_cpu_from_cgroup_files(self):
+        with TemporaryDirectory() as tmp:
+            cg = Path(tmp)
+            (cg / "memory.current").write_text("3530752\n", encoding="utf-8")
+            (cg / "memory.peak").write_text("3645440\n", encoding="utf-8")
+            (cg / "cpu.stat").write_text("usage_usec 106427\nuser_usec 1\n", encoding="utf-8")
+            sample = cr.read_cgroup_sample(cg)
+        self.assertEqual(sample, {"memory_bytes": 3530752, "memory_peak_bytes": 3645440, "cpu_usec": 106427})
+
+    def test_missing_files_give_none_not_errors(self):
+        with TemporaryDirectory() as tmp:
+            self.assertEqual(cr.read_cgroup_sample(Path(tmp)),
+                             {"memory_bytes": None, "memory_peak_bytes": None, "cpu_usec": None})
+
+    def test_cpu_percent_uses_one_core_as_hundred(self):
+        self.assertEqual(cr.cpu_percent(0, 500_000, 1.0), 50.0)
+        self.assertEqual(cr.cpu_percent(0, 2_000_000, 1.0), 200.0)
+        self.assertEqual(cr.cpu_percent(5, 1, 1.0), 0.0)
+        self.assertEqual(cr.cpu_percent(0, 10, 0), 0.0)
+
+    def test_cgroup_dir_is_none_while_the_container_has_no_cgroup_yet(self):
+        with mock.patch.object(cr.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="\n", stderr="")):
+            self.assertIsNone(cr.cgroup_dir("orka-x-1"))
+
+
 if __name__ == "__main__":
     unittest.main()
