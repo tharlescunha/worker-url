@@ -2073,6 +2073,25 @@ def _raise_if_remote_stop_requested(
         )
         return
 
+    _apply_remote_status(
+        status_payload,
+        process=process,
+        task_id=task_id,
+        logger=logger,
+        stop_file=stop_file,
+        graceful=graceful,
+    )
+
+
+def _apply_remote_status(
+    status_payload: dict,
+    *,
+    process: subprocess.Popen,
+    task_id: int,
+    logger,
+    stop_file: Path | None = None,
+    graceful: bool = False,
+) -> None:
     remote_status = str(status_payload.get("status") or "").strip().lower()
     stop_requested = bool(status_payload.get("stop_requested"))
 
@@ -2092,6 +2111,46 @@ def _raise_if_remote_stop_requested(
         _request_graceful_stop(process, stop_file, logger, task_id, GRACEFUL_STOP_SECONDS)
     _kill_process_tree(process.pid)
     raise TaskStopRequested(remote_status or "stop_requested")
+
+
+class _StopStatusPoller:
+    """Consulta o status remoto numa thread própria: a leitura do stdout do robô nunca espera a rede.
+
+    Com a API lenta (ex.: worker falando com o backend da Azure, ~7 s por chamada) a consulta síncrona no laço
+    de leitura atrasava cada linha do robô e a task estourava o timeout mesmo com o robô já terminado.
+    """
+
+    def __init__(self, api: TaskApiClient, task_id: int, logger) -> None:
+        self.api = api
+        self.task_id = task_id
+        self.logger = logger
+        self._lock = threading.Lock()
+        self._result: dict | None = None
+        self._thread: threading.Thread | None = None
+
+    def kick(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, name=f"stop-poll-{self.task_id}", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            payload = self.api.check_task_status(self.task_id)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(
+                "Falha ao consultar status remoto da task | task_id=%s erro=%s",
+                self.task_id,
+                exc,
+            )
+            return
+        with self._lock:
+            self._result = payload
+
+    def take(self) -> dict | None:
+        with self._lock:
+            result, self._result = self._result, None
+        return result
 
 
 def _build_container_spec(bot, api, task_id: int, logger) -> container_runtime.ContainerSpec:
@@ -2309,6 +2368,7 @@ def _consume_process_output_live(
     (já mascaradas). Linha que não parsear segue como texto comum.
     """
     output_queue: queue.Queue = queue.Queue()
+    stop_poller = _StopStatusPoller(api, task_id, logger)
 
     stdout_thread = threading.Thread(
         target=_reader_thread,
@@ -2351,9 +2411,13 @@ def _consume_process_output_live(
 
             if time.time() - last_status_check_at >= STOP_STATUS_CHECK_INTERVAL_SECONDS:
                 last_status_check_at = time.time()
-                _raise_if_remote_stop_requested(
+                stop_poller.kick()
+
+            remote_payload = stop_poller.take()
+            if remote_payload is not None:
+                _apply_remote_status(
+                    remote_payload,
                     process=process,
-                    api=api,
                     task_id=task_id,
                     logger=logger,
                     stop_file=stop_file,
