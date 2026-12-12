@@ -9,6 +9,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from app.runtime import container_images
+
 REPORT_INTERVAL_SECONDS = 15.0
 
 
@@ -21,6 +23,7 @@ class ContainerRegistry:
         self._gone: list[dict] = []  # destruídos desde o último aviso
 
     def add(self, name: str, task_id: int | None, image: str | None, sampler=None) -> None:
+        container_images.note_used(image)
         with self._lock:
             self._live[name] = {
                 "name": name, "task_id": task_id, "image": image,
@@ -78,6 +81,7 @@ class ContainerReporter(threading.Thread):
         super().__init__(name="container-reporter", daemon=True)
         self.api, self.logger, self.registry, self.interval = api, logger, registry, interval
         self._stop_event = threading.Event()
+        self._images_seen = False
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -99,8 +103,32 @@ class ContainerReporter(threading.Thread):
                                                 "removed": True})
             return False
 
+    def report_images_once(self) -> bool:
+        """Informa as imagens de robô do servidor e apaga as que o painel pediu. Melhor esforço: nunca levanta."""
+        try:
+            images = container_images.list_images()
+            if not images and not self._images_seen:
+                return True  # servidor sem imagem de robô e nada informado antes: nada a dizer
+            response = self.api.report_container_images(images) or {}
+            self._images_seen = True
+            to_remove = [t for t in (response.get("remove") or []) if isinstance(t, str)]
+            if to_remove:
+                removed = container_images.remove_requested(to_remove, known=images)
+                if removed:
+                    self.logger.info("Imagens removidas a pedido do painel: %s", ", ".join(removed))
+                    self.api.report_container_images(container_images.list_images())
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.logger.debug("Aviso de imagens não enviado: %s", exc)
+            return False
+
     def run(self) -> None:
         self.report_once(replace=True)  # partida: o que o Regente tinha como vivo e não existe mais
+        self.report_images_once()
+        last_images = time.monotonic()
         while not self._stop_event.wait(self.interval):
             self.report_once()
+            if time.monotonic() - last_images >= container_images.IMAGES_INTERVAL_SECONDS:
+                last_images = time.monotonic()
+                self.report_images_once()
         self.report_once()  # último aviso: destruídos pendentes

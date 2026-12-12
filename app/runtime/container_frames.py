@@ -79,12 +79,24 @@ def read_frame(out_dir: Path) -> tuple[bytes, str] | None:
 
 
 class FrameReporter:
-    """Envia o último quadro do robô a cada intervalo (só se mudou) e uma última vez ao terminar."""
+    """Envia o último quadro do robô a cada intervalo (só se mudou) e uma última vez ao terminar.
 
-    def __init__(self, api, out_dir: Path, logger=None, interval_seconds: float = SEND_INTERVAL_SECONDS) -> None:
+    O quadro vai para o container (``send_container_frame``); a máquina Linux não recebe print por causa disso."""
+
+    def __init__(
+        self,
+        api,
+        out_dir: Path,
+        logger=None,
+        interval_seconds: float = SEND_INTERVAL_SECONDS,
+        container_name: str | None = None,
+    ) -> None:
         self.api = api
         self.out_dir = out_dir
         self.logger = logger
+        # Com o nome do container o quadro vai para o PRÓPRIO container (vários containers na mesma máquina não se
+        # sobrescrevem). Sem nome, segue como print da máquina (comportamento antigo).
+        self.container_name = container_name
         self.interval_seconds = interval_seconds
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -107,7 +119,11 @@ class FrameReporter:
         if digest == self._last_hash:
             return False
         try:
-            self.api.send_screenshot(image_base64=base64.b64encode(data).decode("ascii"), content_type="image/jpeg")
+            encoded = base64.b64encode(data).decode("ascii")
+            if self.container_name:
+                self.api.send_container_frame(name=self.container_name, image_base64=encoded, content_type="image/jpeg")
+            else:
+                self.api.send_screenshot(image_base64=encoded, content_type="image/jpeg")
         except Exception as exc:  # noqa: BLE001
             if self.logger:
                 self.logger.warning("Erro ao enviar o quadro do robô: %s", exc)

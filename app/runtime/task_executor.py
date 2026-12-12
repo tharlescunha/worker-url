@@ -429,7 +429,9 @@ def execute_task(
         if container_name:
             container_runtime.register(process.pid, container_name)
             # Em container não há tela do host: o print é o último quadro que o robô grava em out/.
-            frame_reporter = container_frames.FrameReporter(api, container_run.out_dir, logger)
+            frame_reporter = container_frames.FrameReporter(
+                api, container_run.out_dir, logger, container_name=container_name
+            )
             frame_reporter.start()
 
             def _out_exceeded(size: int, limit: int, _name=container_name, _task=task_id) -> None:

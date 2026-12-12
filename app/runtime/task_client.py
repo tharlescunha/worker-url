@@ -30,6 +30,8 @@ RESOLVE_CREDENTIAL_PATH = "/api/v1/worker/credentials/{credential_id}/resolve"
 POOL_ACQUIRE_PATH = "/api/v1/worker/credential-pools/acquire"
 POOL_RENEW_PATH = "/api/v1/worker/credential-pools/tasks/{task_id}/renew"
 CONTAINERS_REPORT_PATH = "/api/v1/worker/containers/report"
+CONTAINERS_FRAME_PATH = "/api/v1/worker/containers/frame"
+CONTAINERS_IMAGES_PATH = "/api/v1/worker/containers/images"
 POOL_RELEASED_PATH = "/api/v1/worker/credential-pools/tasks/{task_id}/released"
 TASK_ENV_PATH = "/api/v1/worker/tasks/{task_id}/env"
 SCREENSHOT_PATH = "/api/v1/worker/screenshot/"
@@ -522,6 +524,22 @@ class TaskApiClient:
         payload["containers"] = containers
         payload["replace"] = replace
         return self.client.post(CONTAINERS_REPORT_PATH, payload)
+
+    def send_container_frame(self, *, name: str, image_base64: str, content_type: str = "image/jpeg") -> dict:
+        """Último quadro (tela) do robô de um container. Fica no container, não na máquina."""
+        if not image_base64:
+            raise ValueError("image_base64 vazio. Quadro não enviado.")
+        payload = self._auth_payload()
+        payload["name"] = name
+        payload["image_base64"] = image_base64
+        payload["content_type"] = content_type
+        return self.client.post(CONTAINERS_FRAME_PATH, payload)
+
+    def report_container_images(self, images: list[dict]) -> dict:
+        """Lista COMPLETA das imagens de robô deste servidor. A resposta traz `remove`: tags que o painel pediu para apagar."""
+        payload = self._auth_payload()
+        payload["images"] = images
+        return self.client.post(CONTAINERS_IMAGES_PATH, payload)
 
     def send_runtime_event(
         self,
