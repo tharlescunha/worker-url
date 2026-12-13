@@ -63,6 +63,70 @@ class ContextTests(unittest.TestCase):
             self.assertNotIn("pip install", (ctx / "Containerfile").read_text(encoding="utf-8"))
 
 
+class DeclarationTests(unittest.TestCase):
+    PLAYWRIGHT = "mcr.microsoft.com/playwright/python:v1.57.0-noble"
+
+    def _repo_with(self, tmp, content):
+        repo = Path(tmp) / "repo"
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        (repo / "main.py").write_text("x", encoding="utf-8")
+        if content is not None:
+            (repo / cb.DECLARATION_FILE).write_text(content, encoding="utf-8")
+        _git(repo, "add", ".")
+        _git(repo, "commit", "-q", "-m", "v1")
+        return repo, _git(repo, "rev-parse", "HEAD")
+
+    def test_robot_without_the_file_uses_the_server_default(self):
+        with TemporaryDirectory() as tmp:
+            repo, commit = self._repo_with(tmp, None)
+            self.assertEqual(cb.read_declaration(repo, commit), {})
+
+    def test_valid_declaration_is_read_from_the_commit(self):
+        with TemporaryDirectory() as tmp:
+            body = '{"base_image": "%s", "python": "python3", "memory": "3g", "cpus": 2}' % self.PLAYWRIGHT
+            repo, commit = self._repo_with(tmp, body)
+            (repo / cb.DECLARATION_FILE).write_text("{}", encoding="utf-8")  # alteração local não vale
+            self.assertEqual(
+                cb.read_declaration(repo, commit),
+                {"base_image": self.PLAYWRIGHT, "python": "python3", "memory": "3g", "cpus": "2"},
+            )
+
+    def test_declaration_accepts_the_bom_a_windows_editor_adds(self):
+        with TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            (repo / cb.DECLARATION_FILE).write_bytes(b"\xef\xbb\xbf" + b'{"python": "python3"}')
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-q", "-m", "v1")
+            self.assertEqual(cb.read_declaration(repo, _git(repo, "rev-parse", "HEAD")), {"python": "python3"})
+
+    def test_origin_outside_the_allowed_list_is_refused(self):
+        with mock.patch.dict(cb.os.environ, {}, clear=True):
+            with self.assertRaises(BotInstallError):
+                cb.validate_declaration({"base_image": "docker.io/someone/miner:latest"})
+            with self.assertRaises(BotInstallError):
+                cb.validate_declaration({"base_image": "mcr.microsoft.com/playwright/python:v1; rm -rf /"})
+
+    def test_server_can_allow_another_origin(self):
+        with mock.patch.dict(cb.os.environ, {cb.ALLOWED_BASES_ENV: "registry.interno/"}, clear=True):
+            self.assertEqual(
+                cb.validate_declaration({"base_image": "registry.interno/base:1"}), {"base_image": "registry.interno/base:1"}
+            )
+
+    def test_unknown_field_and_out_of_range_values_are_refused(self):
+        for bad in ({"imagem": "x"}, {"memory": "64g"}, {"memory": "1"}, {"cpus": 8}, {"cpus": "x"}, {"python": "py; ls"}, []):
+            with self.subTest(bad=bad), self.assertRaises(BotInstallError):
+                cb.validate_declaration(bad)
+
+    def test_broken_json_is_refused_with_a_clear_message(self):
+        with TemporaryDirectory() as tmp:
+            repo, commit = self._repo_with(tmp, "{nao e json")
+            with self.assertRaisesRegex(BotInstallError, "JSON"):
+                cb.read_declaration(repo, commit)
+
+
 class RefusalTests(unittest.TestCase):
     def test_auto_update_is_refused(self):
         with self.assertRaises(BotInstallError):

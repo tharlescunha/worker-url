@@ -64,8 +64,17 @@ alcançar o Docker Hub; nesse caso baixe antes: `sudo -iu orka podman pull <imag
 worker constrói **uma imagem por versão (commit) do robô** na primeira task e reaproveita nas seguintes. A versão
 precisa ter commit fixo; `auto_update` não é aceito em container.
 
-Robô que usa navegador precisa de uma base com ele (ex.: imagem do Playwright) e `ORKAFLOW_CONTAINER_BASE_IMAGE`
-apontando para ela.
+Robô que usa navegador precisa de uma base com ele (ex.: imagem do Playwright). **Quem escolhe é o próprio robô**,
+sem mexer no servidor: na raiz do repositório dele, um `orka.container.json` (vale para o commit da versão):
+
+```json
+{"base_image": "mcr.microsoft.com/playwright/python:v1.57.0-noble", "python": "python3", "memory": "2g", "cpus": 1}
+```
+
+Todos os campos são opcionais; sem o arquivo vale o padrão acima (`ORKAFLOW_CONTAINER_BASE_IMAGE` ou o Python slim).
+O worker baixa a base na primeira vez. Só são aceitas bases de `docker.io/library/python:` e
+`mcr.microsoft.com/playwright/` (mais o que estiver em `ORKAFLOW_CONTAINER_ALLOWED_BASES`, separado por vírgula) e a
+memória vai até 4g e as CPUs até 2. O servidor só precisa de Podman e de acesso de rede ao registro da imagem.
 
 ## 4. Ligar no backend (só quando a máquina estiver estável)
 

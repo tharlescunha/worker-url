@@ -14,7 +14,9 @@ Nada disso é chamado no Windows nem com o modo desligado.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -33,6 +35,14 @@ from app.sync.maestro_install import MAESTRO_SOURCE_DIR, maestro_version
 BUILD_ENV = "ORKAFLOW_CONTAINER_BUILD"  # "1" liga o build por versão (além do ORKAFLOW_EXECUTOR=container)
 BASE_IMAGE_ENV = "ORKAFLOW_CONTAINER_BASE_IMAGE"
 DEFAULT_BASE_IMAGE = "docker.io/library/python:3.12-slim"
+DECLARATION_FILE = "orka.container.json"  # na raiz do repositório do robô; vale para o commit da versão
+ALLOWED_BASES_ENV = "ORKAFLOW_CONTAINER_ALLOWED_BASES"  # prefixos separados por vírgula; soma-se ao padrão abaixo
+DEFAULT_ALLOWED_BASES = ("docker.io/library/python:", "mcr.microsoft.com/playwright/")
+MAX_MEMORY_MB = 4096
+MAX_CPUS = 2.0
+_IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,199}$")
+_PYTHON_RE = re.compile(r"^[A-Za-z0-9._/-]{1,60}$")
+_MEMORY_RE = re.compile(r"^(\d{1,5})([mg])$")
 BUILDS_DIR = BASE_DIR / "builds"
 BUILD_TIMEOUT_SECONDS = 1800
 KEEP_IMAGES_PER_BOT = 3
@@ -47,6 +57,72 @@ def build_enabled() -> bool:
 
 def base_image() -> str:
     return os.environ.get(BASE_IMAGE_ENV, "").strip() or DEFAULT_BASE_IMAGE
+
+
+def allowed_bases() -> tuple[str, ...]:
+    """Prefixos de imagem base aceitos na declaração do robô: o padrão, os do ambiente e a base configurada no servidor."""
+    extra = tuple(p.strip() for p in os.environ.get(ALLOWED_BASES_ENV, "").split(",") if p.strip())
+    return (*DEFAULT_ALLOWED_BASES, *extra, base_image())
+
+
+def validate_declaration(raw: object) -> dict:
+    """Confere o conteúdo de orka.container.json e devolve só os campos válidos. Qualquer erro vira BotInstallError.
+
+    Campos (todos opcionais): ``base_image`` (imagem de base, só de origem permitida), ``python`` (comando do
+    interpretador na imagem), ``memory`` (ex.: "2g", até 4g) e ``cpus`` (até 2). Campo desconhecido é recusado
+    para o erro de digitação não passar em silêncio."""
+    if not isinstance(raw, dict):
+        raise BotInstallError(f"{DECLARATION_FILE} precisa ser um objeto JSON.")
+    unknown = sorted(set(raw) - {"base_image", "python", "memory", "cpus"})
+    if unknown:
+        raise BotInstallError(f"{DECLARATION_FILE}: campo(s) desconhecido(s): {', '.join(map(str, unknown))}.")
+    out: dict = {}
+    if raw.get("base_image") is not None:
+        image = str(raw["base_image"]).strip()
+        if not _IMAGE_RE.match(image):
+            raise BotInstallError(f"{DECLARATION_FILE}: base_image inválida.")
+        if not any(image.startswith(prefix) for prefix in allowed_bases() if prefix):
+            raise BotInstallError(
+                f"{DECLARATION_FILE}: a imagem base {image} não é de uma origem permitida "
+                f"(permitidas: {', '.join(p for p in allowed_bases() if p)})."
+            )
+        out["base_image"] = image
+    if raw.get("python") is not None:
+        python = str(raw["python"]).strip()
+        if not _PYTHON_RE.match(python):
+            raise BotInstallError(f"{DECLARATION_FILE}: python inválido.")
+        out["python"] = python
+    if raw.get("memory") is not None:
+        match = _MEMORY_RE.match(str(raw["memory"]).strip().lower())
+        if not match:
+            raise BotInstallError(f'{DECLARATION_FILE}: memory deve ser como "512m" ou "2g".')
+        megabytes = int(match.group(1)) * (1024 if match.group(2) == "g" else 1)
+        if not 128 <= megabytes <= MAX_MEMORY_MB:
+            raise BotInstallError(f"{DECLARATION_FILE}: memory fora do limite (128m a {MAX_MEMORY_MB // 1024}g).")
+        out["memory"] = f"{match.group(1)}{match.group(2)}"
+    if raw.get("cpus") is not None:
+        try:
+            cpus = float(raw["cpus"])
+        except (TypeError, ValueError):
+            raise BotInstallError(f"{DECLARATION_FILE}: cpus inválido.") from None
+        if not 0.25 <= cpus <= MAX_CPUS:
+            raise BotInstallError(f"{DECLARATION_FILE}: cpus fora do limite (0.25 a {MAX_CPUS:g}).")
+        out["cpus"] = f"{cpus:g}"
+    return out
+
+
+def read_declaration(src_repo: Path, commit: str) -> dict:
+    """Declaração do robô no commit da versão (``{}`` quando o arquivo não existe)."""
+    show = subprocess.run(
+        ["git", "show", f"{commit}:{DECLARATION_FILE}"], cwd=str(src_repo), capture_output=True, shell=False, check=False, timeout=60
+    )
+    if show.returncode != 0:
+        return {}
+    try:
+        raw = json.loads(show.stdout.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        raise BotInstallError(f"{DECLARATION_FILE} não é um JSON válido.") from None
+    return validate_declaration(raw)
 
 
 def _engine_run(args: list[str], timeout: int = 120, check: bool = False) -> subprocess.CompletedProcess:
@@ -114,7 +190,7 @@ def make_context(src_repo: Path, commit: str, dest: Path, base: str, requirement
         "COPY bot /app",
     ]
     if requirements:
-        lines.append(f'RUN pip install --no-cache-dir -r "{requirements}"')
+        lines.append(f'RUN pip install --no-cache-dir -r "{requirements}" --break-system-packages')  # imagens Ubuntu (Playwright) recusam pip sem isso
     (dest / "Containerfile").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return dest
 
@@ -125,6 +201,12 @@ def _bot_src_dir(bot_id: str) -> Path:
 
 def ensure_image(bot, progress=None) -> str:
     """Garante a imagem da versão (commit) do bot e devolve a tag. Levanta BotInstallError em qualquer problema."""
+    return ensure_image_with_declaration(bot, progress)[0]
+
+
+def ensure_image_with_declaration(bot, progress=None) -> tuple[str, dict]:
+    """Como ``ensure_image``, e devolve também a declaração validada do robô (orka.container.json), que pode trazer
+    a imagem base, o comando do Python, a memória e as CPUs do container. Sem o arquivo, vale o padrão do servidor."""
     note = progress or (lambda _m: None)
     if getattr(bot, "auto_update", False):
         raise BotInstallError("O modo container não aceita auto_update: fixe a versão (commit) do bot.")
@@ -135,14 +217,17 @@ def ensure_image(bot, progress=None) -> str:
     if requirements:
         resolve_inside(Path("/ctx"), requirements, "Requirements do bot")
 
-    base = base_image()
-    base_id = base_image_id(base)
-
     with _build_lock:
         src = _bot_src_dir(bot.bot_id)
         source_url = bot_installer._resolve_source_url(bot)  # noqa: SLF001 (mesma regra e mesma autenticação do instalador)
         bot_installer._ensure_git_available()  # noqa: SLF001
         bot_installer._prepare_repository(bot_dir=src, source_url=source_url, bot_label=str(bot.name))  # noqa: SLF001
+
+        declaration = read_declaration(src, commit)
+        base = declaration.get("base_image") or base_image()
+        if declaration.get("base_image"):
+            note(f"Imagem base declarada pelo robô: {base}")
+        base_id = base_image_id(base)  # baixa a base na primeira vez (precisa de acesso ao registro)
 
         req_hash = "none"
         if requirements:
@@ -154,7 +239,7 @@ def ensure_image(bot, progress=None) -> str:
         tag = image_tag(str(bot.bot_id), commit, req_hash, maestro_version(), base_id)
         if image_exists(tag):
             note(f"Imagem {tag} já existe.")
-            return tag
+            return tag, declaration
 
         note(f"Construindo a imagem {tag}...")
         ctx = make_context(src, commit, BUILDS_DIR / str(bot.bot_id) / "ctx", base, requirements)
@@ -170,7 +255,7 @@ def ensure_image(bot, progress=None) -> str:
             raise BotInstallError(f"Falha ao construir a imagem do bot: {detail[-600:]}")
         note(f"Imagem {tag} pronta.")
         prune_old_images(str(bot.bot_id), keep_tag=tag)
-        return tag
+        return tag, declaration
 
 
 def prune_old_images(bot_id: str, keep_tag: str, keep: int = KEEP_IMAGES_PER_BOT) -> list[str]:

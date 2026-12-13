@@ -2158,12 +2158,13 @@ class _StopStatusPoller:
 def _build_container_spec(bot, api, task_id: int, logger) -> container_runtime.ContainerSpec:
     """Imagem da versão do bot (construída uma vez por commit). Falha vira erro da task, com o motivo."""
     try:
-        tag = container_build.ensure_image(
+        tag, declared = container_build.ensure_image_with_declaration(
             bot, progress=lambda message: _send_worker_task_log(api, task_id, logger, message)
         )
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"Não foi possível preparar a imagem do bot: {exc}") from exc
-    return container_runtime.ContainerSpec(image=tag)
+    extra = {key: declared[key] for key in ("python", "memory", "cpus") if key in declared}
+    return container_runtime.ContainerSpec(image=tag, **extra)
 
 
 def _graceful_before_kill(process: subprocess.Popen, stop_file: Path | None, logger, task_id: int) -> None:
