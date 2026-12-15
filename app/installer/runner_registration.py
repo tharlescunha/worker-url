@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,6 +101,28 @@ def create_worker_bat() -> str:
     return str(WORKER_BAT_FILE)
 
 
+BAT_SURVIVAL_CHECK_SECONDS = 3
+
+
+def _create_worker_bat_or_none(progress_callback=None) -> str | None:
+    """Gera o .bat; devolve None se não deu para tê-lo (então o atalho usa o launcher em Python).
+
+    Alguns antivírus/EDR apagam o iniciar_worker.bat logo depois de criado. Por isso, confere de novo
+    depois de alguns segundos antes de apostar nele.
+    """
+    try:
+        bat = create_worker_bat()
+    except Exception as exc:  # noqa: BLE001 - qualquer falha aqui cai no launcher em Python
+        _notify(progress_callback, f"Não foi possível gerar o .bat ({exc}). Vou usar o launcher em Python.")
+        return None
+
+    time.sleep(BAT_SURVIVAL_CHECK_SECONDS)
+    if not Path(bat).exists() or not (get_worker_runtime_dir() / "iniciar_worker.bat").exists():
+        _notify(progress_callback, "O .bat foi removido logo após criado (antivírus/EDR?). Vou usar o launcher em Python.")
+        return None
+    return bat
+
+
 def _set_run_as_admin(shortcut: Path) -> None:
     """Marca o atalho (.lnk) para "Executar como administrador" (bit 0x20 do byte 0x15)."""
     data = bytearray(shortcut.read_bytes())
@@ -111,15 +134,23 @@ def _set_run_as_admin(shortcut: Path) -> None:
     shortcut.write_bytes(bytes(data))
 
 
-def create_desktop_shortcut(run_as_admin: bool = False) -> str:
+def create_desktop_shortcut(run_as_admin: bool = False, use_python_launcher: bool = False) -> str:
     desktop = _resolve_desktop_dir()
     shortcut = desktop / "OrkaFlow Worker.lnk"
+
+    if use_python_launcher:
+        python_exe = get_worker_runtime_venv_dir() / "Scripts" / "python.exe"
+        target = f"""$Shortcut.TargetPath = '{python_exe}'
+$Shortcut.Arguments = '-m app.runtime.launcher'
+$Shortcut.WorkingDirectory = '{get_worker_runtime_dir()}'"""
+    else:
+        target = f"""$Shortcut.TargetPath = '{WORKER_BAT_FILE}'
+$Shortcut.WorkingDirectory = '{WORKER_BAT_FILE.parent}'"""
 
     ps_script = f"""
 $WshShell = New-Object -ComObject WScript.Shell
 $Shortcut = $WshShell.CreateShortcut('{shortcut}')
-$Shortcut.TargetPath = '{WORKER_BAT_FILE}'
-$Shortcut.WorkingDirectory = '{WORKER_BAT_FILE.parent}'
+{target}
 $Shortcut.IconLocation = "$env:SystemRoot\\System32\\cmd.exe"
 $Shortcut.Save()
 """
@@ -283,10 +314,13 @@ def run_registration_flow(
     runtime_result = install_or_update_worker_runtime()
 
     _notify(progress_callback, "Gerando BAT do worker...")
-    worker_bat = create_worker_bat()
+    worker_bat = _create_worker_bat_or_none(progress_callback)
 
     _notify(progress_callback, "Criando atalho na área de trabalho...")
-    desktop_shortcut = create_desktop_shortcut(run_as_admin=installer_input.run_as_admin)
+    desktop_shortcut = create_desktop_shortcut(
+        run_as_admin=installer_input.run_as_admin,
+        use_python_launcher=worker_bat is None,
+    )
 
     _notify(progress_callback, "Finalizado.")
 

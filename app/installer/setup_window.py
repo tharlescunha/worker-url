@@ -240,7 +240,7 @@ class SetupWindow:
         self._shortcut = result.get("desktop_shortcut")
         self.status.configure(text="Configuração concluída.")
         self._log("Configuração concluída com sucesso.", "ok")
-        self._log(f"Arquivo de execução: {result.get('worker_bat')}", "ok")
+        self._log(f"Arquivo de execução: {result.get('worker_bat') or 'launcher Python (python -m app.runtime.launcher)'}", "ok")
         self._log(f"Atalho na área de trabalho: {self._shortcut}", "ok")
 
         if self.var_start.get() and self._shortcut:
