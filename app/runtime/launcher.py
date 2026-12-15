@@ -1,7 +1,8 @@
 """Inicializador do worker em Python (alternativa ao iniciar_worker.bat).
 
 Existe para máquinas onde antivírus/EDR apaga o `iniciar_worker.bat`. Faz o mesmo que o .bat:
-- antes de cada (re)início: git fetch + checkout + reset --hard + clean (sobe sempre na versão do repositório);
+- antes de cada (re)início: pede o pacote do worker ao Regente (sem Git); se não der, git fetch + checkout +
+  reset --hard + clean (sobe sempre na versão do repositório);
 - instala as dependências quando o requirements.txt muda;
 - roda o supervisor (`python -m app.runtime.supervisor`) e, se ele cair, sobe de novo em 10 s;
 - código 130 (Ctrl+C) encerra de vez.
@@ -28,6 +29,8 @@ RETRY_DELAY_SECONDS = 30
 LOG_MAX_BYTES = 1_048_576
 GIT_TIMEOUT_SECONDS = 300
 PIP_TIMEOUT_SECONDS = 1800
+PACKAGE_TIMEOUT_SECONDS = 300
+PACKAGE_DISABLE_ENV = "ORKAFLOW_PACKAGE_UPDATE"  # "0" desliga o pacote e usa só o Git
 EXIT_INTERRUPTED = 130
 
 
@@ -39,6 +42,7 @@ class Paths:
         self.runtime = base / "runtime"
         self.log_file = self.logs / "launcher.log"
         self.req_stamp = self.runtime / "requirements.installed"
+        self.package_marker = self.runtime / "package_commit.json"
 
 
 def default_base() -> Path:
@@ -93,6 +97,29 @@ def _git_logged(paths: Paths, *args: str) -> bool:
     return result.returncode == 0
 
 
+def update_by_package(paths: Paths, python: str) -> bool:
+    """Pede o pacote ao Regente. True = código em dia por esse caminho; False = usar o Git. Nunca levanta erro."""
+    if os.environ.get(PACKAGE_DISABLE_ENV, "").strip() == "0":
+        return False
+    try:
+        result = subprocess.run(
+            [python, "-m", "app.runtime.package_update"],
+            cwd=str(paths.repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PACKAGE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(paths, f"Pacote do Regente não rodou ({exc}). Usando o Git.")
+        return False
+    output = ((result.stdout or "") + (result.stderr or "")).strip()
+    if output:
+        log(paths, f"pacote: {output[-500:]}")
+    return result.returncode == 0
+
+
 def update_code(paths: Paths) -> None:
     if not _git_logged(paths, "fetch", "--all", "--prune"):
         log(paths, "AVISO: git fetch falhou - possível falha de rede. Mantendo a versão local.")
@@ -102,6 +129,11 @@ def update_code(paths: Paths) -> None:
         log(paths, "ERRO: git reset --hard falhou. Mantendo a versão local.")
         return
     _git_logged(paths, "clean", "-fd")
+    try:
+        # O Git acabou de definir a versão: o marcador do pacote (se houver) ficou velho.
+        paths.package_marker.unlink(missing_ok=True)
+    except OSError:
+        pass
     try:
         short = _git(paths, "rev-parse", "--short", "HEAD").stdout.strip()
         if short:
@@ -147,14 +179,18 @@ def install_requirements(paths: Paths, python: str) -> None:
 
 def run_cycle(paths: Paths, python: str) -> int | None:
     """Um ciclo: atualiza e roda o supervisor. Devolve o código de saída, ou None se nem pôde começar."""
-    if not (paths.repo / ".git").exists():
-        log(paths, f"ERRO: repositório do worker não encontrado em {paths.repo}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
+    if not paths.repo.is_dir():
+        log(paths, f"ERRO: pasta do worker não encontrada em {paths.repo}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
         return None
     if not Path(python).exists():
         log(paths, f"ERRO: python do ambiente não encontrado em {python}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
         return None
 
-    update_code(paths)
+    if not update_by_package(paths, python):
+        if not (paths.repo / ".git").exists():
+            log(paths, f"ERRO: sem pacote e sem repositório Git em {paths.repo}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
+            return None
+        update_code(paths)
     install_requirements(paths, python)
 
     code = subprocess.call([python, "-m", "app.runtime.supervisor"], cwd=str(paths.repo))

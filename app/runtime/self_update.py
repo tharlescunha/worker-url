@@ -34,10 +34,24 @@ _commit_cache: str | None = None
 _version_cache: str | None = None
 
 
+def _package_marker() -> dict | None:
+    """Commit e nº de commits gravados pelo launcher quando o código veio pelo pacote do Regente."""
+    try:
+        from app.runtime import package_update
+
+        return package_update.read_marker(RUNTIME_DIR)
+    except Exception:
+        return None
+
+
 def current_commit() -> str | None:
-    """Commit (7 caracteres) do código em execução; None se não houver Git ali."""
+    """Commit (7 caracteres) do código em execução; None se não houver Git nem pacote ali."""
     global _commit_cache
     if _commit_cache:
+        return _commit_cache
+    marker = _package_marker()
+    if marker:
+        _commit_cache = marker["commit"][:7]
         return _commit_cache
     try:
         result = subprocess.run(
@@ -65,6 +79,13 @@ def display_version() -> str:
     if _version_cache:
         return _version_cache
     base = ".".join(WORKER_VERSION.split(".")[:2])
+    marker = _package_marker()
+    if marker:
+        commits = marker.get("commits")
+        if isinstance(commits, int) and commits > 0:
+            _version_cache = f"{base}.{commits}"
+            return _version_cache
+        return WORKER_VERSION
     try:
         result = subprocess.run(
             ["git", "rev-list", "--count", "HEAD"],
