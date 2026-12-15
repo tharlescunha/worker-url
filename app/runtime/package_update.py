@@ -9,6 +9,7 @@ O launcher chama este módulo antes de abrir o worker (``python -m app.runtime.p
 Código de saída: 0 = código em dia; 2 = não deu (chave desligada, Regente fora do ar, hash errado...) e o launcher
 usa o Git como sempre. Nunca deixa a pasta do worker pela metade: a troca é desfeita se falhar.
 A pasta ``.git`` nunca é tocada.
+Os .bat/.cmd que antivírus ou EDR bloquearem ficam como estavam (o launcher Python não os usa).
 """
 from __future__ import annotations
 
