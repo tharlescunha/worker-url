@@ -10,6 +10,7 @@ Código de saída: 0 = código já estava em dia; 10 = código trocado agora; 2 
 usa o Git como sempre. Nunca deixa a pasta do worker pela metade: a troca é desfeita se falhar.
 A pasta ``.git`` nunca é tocada.
 Os .bat/.cmd que antivírus ou EDR bloquearem ficam como estavam (o launcher Python não os usa).
+Depois de uma troca o launcher espera 30 s antes de abrir o worker (ver launcher.POST_SWAP_WAIT_SECONDS).
 """
 from __future__ import annotations
 
