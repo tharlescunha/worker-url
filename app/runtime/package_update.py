@@ -6,7 +6,7 @@ O launcher chama este módulo antes de abrir o worker (``python -m app.runtime.p
 - se for outro, baixa o .zip, confere o sha256 e os nomes dos arquivos, monta numa pasta ao lado e troca;
 - grava o marcador ``runtime/package_commit.json`` (commit e número de commits, usados no painel).
 
-Código de saída: 0 = código em dia; 2 = não deu (chave desligada, Regente fora do ar, hash errado...) e o launcher
+Código de saída: 0 = código já estava em dia; 10 = código trocado agora; 2 = não deu (chave desligada, Regente fora do ar, hash errado...) e o launcher
 usa o Git como sempre. Nunca deixa a pasta do worker pela metade: a troca é desfeita se falhar.
 A pasta ``.git`` nunca é tocada.
 Os .bat/.cmd que antivírus ou EDR bloquearem ficam como estavam (o launcher Python não os usa).
@@ -27,6 +27,7 @@ import requests
 
 EXIT_OK = 0
 EXIT_USE_GIT = 2
+EXIT_UPDATED = 10  # trocou o código agora: o launcher espera um pouco antes de abrir o worker
 
 MAX_PACKAGE_BYTES = 5 * 1024 * 1024
 MAX_UNPACKED_BYTES = 50 * 1024 * 1024
@@ -227,14 +228,14 @@ def main() -> int:
         runner = load_model(RUNNER_FILE, RunnerData)
         if not auth or not runner:
             raise PackageError("worker ainda não configurado")
-        update(repo_dir, RUNTIME_DIR, auth.base_url, runner.uuid, runner.runner_token)
+        result = update(repo_dir, RUNTIME_DIR, auth.base_url, runner.uuid, runner.runner_token)
     except PackageError as exc:
         print(f"[PACOTE] Não usei o pacote: {exc}. Usando o Git.", flush=True)
         return EXIT_USE_GIT
     except Exception as exc:  # noqa: BLE001 - nunca derruba o launcher
         print(f"[PACOTE] Erro inesperado ({type(exc).__name__}): {exc}. Usando o Git.", flush=True)
         return EXIT_USE_GIT
-    return EXIT_OK
+    return EXIT_UPDATED if result == "atualizado" else EXIT_OK
 
 
 if __name__ == "__main__":

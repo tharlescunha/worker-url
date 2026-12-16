@@ -30,6 +30,9 @@ LOG_MAX_BYTES = 1_048_576
 GIT_TIMEOUT_SECONDS = 300
 PIP_TIMEOUT_SECONDS = 1800
 PACKAGE_TIMEOUT_SECONDS = 300
+POST_SWAP_WAIT_SECONDS = 30  # depois de trocar o código, dá tempo ao antivírus/EDR de examinar os arquivos novos
+POST_SWAP_WAIT_ENV = "ORKAFLOW_POST_SWAP_WAIT"
+EXIT_PACKAGE_UPDATED = 10  # mesmo valor de package_update.EXIT_UPDATED
 PACKAGE_DISABLE_ENV = "ORKAFLOW_PACKAGE_UPDATE"  # "0" desliga o pacote e usa só o Git
 EXIT_INTERRUPTED = 130
 
@@ -97,8 +100,19 @@ def _git_logged(paths: Paths, *args: str) -> bool:
     return result.returncode == 0
 
 
-def update_by_package(paths: Paths, python: str) -> bool:
-    """Pede o pacote ao Regente. True = código em dia por esse caminho; False = usar o Git. Nunca levanta erro."""
+def _post_swap_wait() -> int:
+    try:
+        return max(0, int(os.environ.get(POST_SWAP_WAIT_ENV, POST_SWAP_WAIT_SECONDS)))
+    except ValueError:
+        return POST_SWAP_WAIT_SECONDS
+
+
+def update_by_package(paths: Paths, python: str, sleep=time.sleep) -> bool:
+    """Pede o pacote ao Regente. True = código em dia por esse caminho; False = usar o Git. Nunca levanta erro.
+
+    Se o código foi trocado agora, espera um pouco antes de devolver: nas máquinas com EDR o worker chegou a ser
+    encerrado de fora (código 57005) logo depois de abrir arquivos recém-gravados.
+    """
     if os.environ.get(PACKAGE_DISABLE_ENV, "").strip() == "0":
         return False
     try:
@@ -117,6 +131,12 @@ def update_by_package(paths: Paths, python: str) -> bool:
     output = ((result.stdout or "") + (result.stderr or "")).strip()
     if output:
         log(paths, f"pacote: {output[-500:]}")
+    if result.returncode == EXIT_PACKAGE_UPDATED:
+        wait = _post_swap_wait()
+        if wait:
+            log(paths, f"Código trocado pelo pacote. Aguardando {wait}s antes de abrir o worker (antivírus).")
+            sleep(wait)
+        return True
     return result.returncode == 0
 
 
@@ -177,7 +197,7 @@ def install_requirements(paths: Paths, python: str) -> None:
         pass
 
 
-def run_cycle(paths: Paths, python: str) -> int | None:
+def run_cycle(paths: Paths, python: str, sleep=time.sleep) -> int | None:
     """Um ciclo: atualiza e roda o supervisor. Devolve o código de saída, ou None se nem pôde começar."""
     if not paths.repo.is_dir():
         log(paths, f"ERRO: pasta do worker não encontrada em {paths.repo}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
@@ -186,7 +206,7 @@ def run_cycle(paths: Paths, python: str) -> int | None:
         log(paths, f"ERRO: python do ambiente não encontrado em {python}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
         return None
 
-    if not update_by_package(paths, python):
+    if not update_by_package(paths, python, sleep):
         if not (paths.repo / ".git").exists():
             log(paths, f"ERRO: sem pacote e sem repositório Git em {paths.repo}. Nova tentativa em {RETRY_DELAY_SECONDS}s.")
             return None
@@ -217,7 +237,7 @@ def main(base: Path | None = None, sleep=time.sleep) -> int:
         while True:
             rotate_log(paths)
             log(paths, "=== Iniciando ciclo do worker ===")
-            code = run_cycle(paths, python)
+            code = run_cycle(paths, python, sleep)
             if code is None:
                 sleep(RETRY_DELAY_SECONDS)
                 continue

@@ -194,6 +194,21 @@ class PackageUpdateTests(unittest.TestCase):
         self.assertIsNone(pu.read_marker(self.runtime))
 
 
+class ExitCodeTests(unittest.TestCase):
+    def test_codigos_de_saida(self):
+        self.assertEqual(pu.EXIT_UPDATED, launcher.EXIT_PACKAGE_UPDATED)
+        for resultado, esperado in (("atualizado", pu.EXIT_UPDATED), ("igual", pu.EXIT_OK)):
+            with self.subTest(resultado=resultado), \
+                 mock.patch.object(pu, "update", return_value=resultado), \
+                 mock.patch("app.core.json_store.load_model", return_value=mock.Mock(base_url="u", uuid="i", runner_token="t")):
+                self.assertEqual(pu.main(), esperado)
+
+    def test_falha_devolve_usar_git(self):
+        with mock.patch.object(pu, "update", side_effect=pu.PackageError("x")), \
+             mock.patch("app.core.json_store.load_model", return_value=mock.Mock(base_url="u", uuid="i", runner_token="t")):
+            self.assertEqual(pu.main(), pu.EXIT_USE_GIT)
+
+
 class SelfUpdateMarkerTests(unittest.TestCase):
     def setUp(self):
         from app.runtime import self_update
@@ -233,6 +248,29 @@ class LauncherPackageTests(unittest.TestCase):
             with mock.patch.object(launcher.subprocess, "call", return_value=130):
                 self.assertEqual(launcher.run_cycle(self.paths, python), 130)
             git.assert_not_called()
+
+    def test_troca_pelo_pacote_espera_antes_de_abrir_o_worker(self):
+        esperas = []
+        with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=launcher.EXIT_PACKAGE_UPDATED, stdout="", stderr="")), \
+             mock.patch.dict(launcher.os.environ, {}, clear=False):
+            launcher.os.environ.pop(launcher.POST_SWAP_WAIT_ENV, None)
+            self.assertTrue(launcher.update_by_package(self.paths, __file__, esperas.append))
+        self.assertEqual(esperas, [launcher.POST_SWAP_WAIT_SECONDS])
+
+    def test_codigo_ja_em_dia_nao_espera(self):
+        esperas = []
+        with mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")):
+            self.assertTrue(launcher.update_by_package(self.paths, __file__, esperas.append))
+        self.assertEqual(esperas, [])
+
+    def test_espera_configuravel_e_zero_desliga(self):
+        for valor, esperado in (("5", [5]), ("0", []), ("abc", [launcher.POST_SWAP_WAIT_SECONDS])):
+            esperas = []
+            with self.subTest(valor=valor), \
+                 mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=launcher.EXIT_PACKAGE_UPDATED, stdout="", stderr="")), \
+                 mock.patch.dict(launcher.os.environ, {launcher.POST_SWAP_WAIT_ENV: valor}):
+                launcher.update_by_package(self.paths, __file__, esperas.append)
+            self.assertEqual(esperas, esperado)
 
     def test_pacote_falhou_cai_no_git(self):
         (self.paths.repo / ".git").mkdir()
