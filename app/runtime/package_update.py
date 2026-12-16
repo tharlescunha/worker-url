@@ -3,11 +3,11 @@
 O launcher chama este módulo antes de abrir o worker (``python -m app.runtime.package_update``):
 - pergunta ao Regente qual commit está publicado (``/worker/package/info``);
 - se for o mesmo do marcador local, não baixa nada;
-- se for outro, baixa o .zip, confere o sha256 e os nomes dos arquivos, monta numa pasta ao lado e troca;
+- se for outro, baixa o .zip, confere o sha256 e os nomes dos arquivos, grava só os arquivos que mudaram;
 - grava o marcador ``runtime/package_commit.json`` (commit e número de commits, usados no painel).
 
 Código de saída: 0 = código já estava em dia; 10 = código trocado agora; 2 = não deu (chave desligada, Regente fora do ar, hash errado...) e o launcher
-usa o Git como sempre. Nunca deixa a pasta do worker pela metade: a troca é desfeita se falhar.
+usa o Git como sempre. Nunca deixa a pasta do worker pela metade: o que já foi gravado é desfeito se algo falhar.
 A pasta ``.git`` nunca é tocada.
 Os .bat/.cmd que antivírus ou EDR bloquearem ficam como estavam (o launcher Python não os usa).
 Depois de uma troca o launcher espera 30 s antes de abrir o worker (ver launcher.POST_SWAP_WAIT_SECONDS).
@@ -20,7 +20,9 @@ import json
 import os
 import shutil
 import sys
+import time
 import zipfile
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from pathlib import Path
 
@@ -56,12 +58,15 @@ def read_marker(runtime_dir: Path) -> dict | None:
     commit = str(data.get("commit") or "").strip().lower()
     if len(commit) < 7:
         return None
-    return {"commit": commit, "commits": data.get("commits")}
+    files = data.get("files")
+    return {"commit": commit, "commits": data.get("commits"), "files": files if isinstance(files, list) else None}
 
 
-def write_marker(runtime_dir: Path, commit: str, commits) -> None:
+def write_marker(runtime_dir: Path, commit: str, commits, files: list[str] | None = None) -> None:
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    marker_file(runtime_dir).write_text(json.dumps({"commit": commit, "commits": commits}), encoding="utf-8")
+    marker_file(runtime_dir).write_text(
+        json.dumps({"commit": commit, "commits": commits, "files": files}), encoding="utf-8"
+    )
 
 
 # ---------------------------------------------------------------- validação
@@ -97,75 +102,121 @@ def check_zip(data: bytes, expected_sha256: str) -> zipfile.ZipFile:
     return zf
 
 
-# ---------------------------------------------------------------- troca da pasta
+# ---------------------------------------------------------------- troca por diferença
+PAUSE_AFTER_FILES = 20  # acima disso (só na primeira vez) uma pausa curta entre arquivos, para não parecer rajada
+PAUSE_SECONDS = 0.02
+
+
+@dataclass
+class ApplyResult:
+    changed: int = 0
+    same: int = 0
+    removed: int = 0
+    skipped: list[str] = field(default_factory=list)  # .bat/.cmd bloqueados na hora de trocar
+    not_created: list[str] = field(default_factory=list)  # .bat/.cmd que não existiam e por isso não foram criados
+
+
 def _optional(name: str) -> bool:
     """.bat/.cmd não são necessários no launcher Python e antivírus/EDR (Check Point) costumam bloqueá-los."""
     return name.lower().endswith((".bat", ".cmd"))
 
 
-def apply_package(repo_dir: Path, zf: zipfile.ZipFile) -> list[str]:
-    """Troca o conteúdo da pasta (menos .git) pelo do pacote; se falhar, devolve o que havia.
+def _same_content(disk: bytes, new: bytes) -> bool:
+    """Igual, ou igual a menos do fim de linha (checkout do Git no Windows usa CRLF; o pacote vem com LF)."""
+    if disk == new:
+        return True
+    if b"\x00" in disk[:4096] or b"\x00" in new[:4096]:
+        return False  # binário: só vale byte a byte
+    return disk.replace(b"\r\n", b"\n") == new.replace(b"\r\n", b"\n")
 
-    Devolve os nomes (.bat/.cmd) que não puderam ser trocados e ficaram como estavam; o resto é tudo ou nada.
-    """
-    skipped: list[str] = []
-    staging = repo_dir.parent / (repo_dir.name + ".novo")
-    backup = repo_dir.parent / (repo_dir.name + ".antigo")
-    for folder in (staging, backup):
-        shutil.rmtree(folder, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)  # pode sobrar um .bat preso por antivírus de uma vez anterior
-    zf.extractall(staging)
 
-    moved_old: list[str] = []
-    moved_new: list[str] = []
+def _write_replacing(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".novo-tmp")
     try:
-        backup.mkdir(parents=True, exist_ok=True)
-        for entry in list(repo_dir.iterdir()):
-            if entry.name == ".git":
-                continue
-            try:
-                os.replace(entry, backup / entry.name)
-            except OSError:
-                if not _optional(entry.name):
-                    raise
-                skipped.append(entry.name)
-                continue
-            moved_old.append(entry.name)
-        for entry in list(staging.iterdir()):
-            if entry.name in skipped:
-                continue
-            try:
-                os.replace(entry, repo_dir / entry.name)
-            except OSError:
-                if not _optional(entry.name):
-                    raise
-                skipped.append(entry.name)
-                continue
-            moved_new.append(entry.name)
-    except Exception as exc:  # noqa: BLE001 - qualquer falha desfaz a troca
-        for name in moved_new:
-            _remove(repo_dir / name)
-        for name in moved_old:
-            try:
-                os.replace(backup / name, repo_dir / name)
-            except OSError:
-                pass
-        shutil.rmtree(staging, ignore_errors=True)
-        raise PackageError(f"não foi possível trocar os arquivos ({exc}); a versão anterior foi mantida") from exc
-
-    shutil.rmtree(backup, ignore_errors=True)
-    shutil.rmtree(staging, ignore_errors=True)
-    return skipped
-
-
-def _remove(path: Path) -> None:
-    if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
-    else:
+        tmp.write_bytes(data)
+        os.replace(tmp, dest)
+    finally:
         try:
-            path.unlink()
+            tmp.unlink()
         except OSError:
             pass
+
+
+def apply_package(repo_dir: Path, zf: zipfile.ZipFile, previous_files: list[str] | None = None, sleep=time.sleep) -> ApplyResult:
+    """Grava só os arquivos do pacote que são diferentes dos do disco; se falhar, desfaz o que já gravou.
+
+    - Arquivo igual (inclusive só no fim de linha) não é tocado.
+    - Arquivo que estava na lista do pacote anterior (``previous_files``) e saiu do pacote é apagado. Sem a lista
+      (primeira vez) nada é apagado.
+    - A pasta .git e arquivos fora do pacote nunca são tocados.
+    - .bat/.cmd só são atualizados se já existirem (nunca são criados); se não puderem ser trocados ficam como
+      estavam (``skipped``). Qualquer outra falha desfaz tudo.
+    """
+    result = ApplyResult()
+    wanted: set[str] = set()
+    changes: list[tuple[str, bytes]] = []
+    for info in zf.infolist():
+        if info.filename.endswith("/"):
+            continue
+        wanted.add(info.filename)
+        new = zf.read(info)
+        dest = repo_dir / info.filename
+        try:
+            if dest.is_file() and _same_content(dest.read_bytes(), new):
+                result.same += 1
+                continue
+        except OSError:
+            pass  # não deu para ler: trata como diferente
+        if _optional(info.filename) and not dest.exists():
+            # Nunca cria .bat/.cmd: o launcher Python não os usa e o EDR apaga (e reage a) arquivos .bat recém-criados.
+            result.not_created.append(info.filename)
+            continue
+        changes.append((info.filename, new))
+
+    stale = [name for name in (previous_files or []) if name not in wanted and (repo_dir / name).is_file()]
+
+    journal: list[tuple[Path, bytes | None]] = []  # (arquivo, conteúdo antigo ou None se era novo)
+    try:
+        for index, (name, new) in enumerate(changes):
+            dest = repo_dir / name
+            try:
+                old = dest.read_bytes() if dest.is_file() else None
+            except OSError:
+                old = None
+            try:
+                _write_replacing(dest, new)
+            except OSError:
+                if not _optional(name):
+                    raise
+                result.skipped.append(name)
+                continue
+            journal.append((dest, old))
+            result.changed += 1
+            if len(changes) > PAUSE_AFTER_FILES and index < len(changes) - 1:
+                sleep(PAUSE_SECONDS)
+        for name in stale:
+            dest = repo_dir / name
+            try:
+                old = dest.read_bytes()
+                dest.unlink()
+            except OSError:
+                if not _optional(name):
+                    result.skipped.append(name)  # sobra um arquivo velho; não é motivo para desfazer
+                continue
+            journal.append((dest, old))
+            result.removed += 1
+    except Exception as exc:  # noqa: BLE001 - qualquer falha desfaz o que já foi gravado
+        for dest, old in reversed(journal):
+            try:
+                if old is None:
+                    dest.unlink()
+                else:
+                    _write_replacing(dest, old)
+            except OSError:
+                pass
+        raise PackageError(f"não foi possível trocar os arquivos ({exc}); a versão anterior foi mantida") from exc
+    return result
 
 
 # ---------------------------------------------------------------- Regente
@@ -207,11 +258,15 @@ def update(repo_dir: Path, runtime_dir: Path, base_url: str, uuid: str, token: s
     if str(pack_marker.get("commit", "")).lower() != commit:
         raise PackageError("o commit do pacote não é o informado")
 
-    skipped = apply_package(repo_dir, zf)
-    if skipped:
-        log(f"AVISO: não troquei {', '.join(skipped)} (bloqueado por antivírus/EDR); não é usado pelo launcher Python.")
+    result = apply_package(repo_dir, zf, (marker or {}).get("files"))
+    log(f"Arquivos: {result.changed} trocados, {result.same} iguais, {result.removed} removidos.")
+    if result.not_created:
+        log(f"{len(result.not_created)} arquivo(s) .bat/.cmd não criados (o launcher Python não os usa).")
+    if result.skipped:
+        log(f"AVISO: não troquei {', '.join(result.skipped)} (bloqueado por antivírus/EDR).")
     try:
-        write_marker(runtime_dir, commit, pack_marker.get("commits"))
+        files = sorted(i.filename for i in zf.infolist() if not i.filename.endswith("/"))
+        write_marker(runtime_dir, commit, pack_marker.get("commits"), files)
     except OSError as exc:
         log(f"AVISO: não gravei o marcador do commit ({exc}); o pacote será baixado de novo no próximo ciclo.")
     log(f"Código atualizado pelo pacote. Versão {commit[:7]}")

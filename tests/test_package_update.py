@@ -81,16 +81,16 @@ class PackageUpdateTests(unittest.TestCase):
         return pu.update(self.repo, self.runtime, "https://regente", "uuid", "token", http=http, log=log or (lambda m: None))
 
     # ---------------------------------------------------------------- caminho feliz
-    def test_atualiza_troca_arquivos_preserva_git_e_grava_marcador(self):
+    def test_atualiza_grava_novos_preserva_git_e_grava_marcador_com_lista(self):
         self.assertEqual(self.run_update(FakeHttp()), "atualizado")
         self.assertTrue((self.repo / "app" / "novo.py").exists())
-        self.assertFalse((self.repo / "app" / "velho.py").exists())
-        self.assertFalse((self.repo / "arquivo_antigo.txt").exists())
         self.assertEqual((self.repo / ".git" / "HEAD").read_text(), "ref: refs/heads/main")
-        self.assertEqual(pu.read_marker(self.runtime), {"commit": COMMIT, "commits": 7})
-        # pastas auxiliares não ficam para trás
-        self.assertFalse((self.repo.parent / "worker-runtime.novo").exists())
-        self.assertFalse((self.repo.parent / "worker-runtime.antigo").exists())
+        marcador = pu.read_marker(self.runtime)
+        self.assertEqual((marcador["commit"], marcador["commits"]), (COMMIT, 7))
+        self.assertIn("app/novo.py", marcador["files"])
+        # primeira vez, sem lista anterior: nada é apagado
+        self.assertTrue((self.repo / "app" / "velho.py").exists())
+        self.assertTrue((self.repo / "arquivo_antigo.txt").exists())
 
     def test_commit_igual_ao_do_marcador_nao_baixa(self):
         self.run_update(FakeHttp())
@@ -151,18 +151,22 @@ class PackageUpdateTests(unittest.TestCase):
             self.assert_intacta()
 
     def test_falha_no_meio_da_troca_devolve_a_versao_antiga(self):
+        (self.repo / "requirements.txt").write_text("versao antiga")
         real = pu.os.replace
-        chamadas = {"n": 0}
+        trocas = {"n": 0}
 
-        def quebra(src, dst):
-            chamadas["n"] += 1
-            # falha ao mover o primeiro arquivo novo para dentro da pasta (depois de guardar os antigos)
-            if "worker-runtime.novo" in str(src):
+        def quebra_na_segunda(src, dst):
+            trocas["n"] += 1
+            if trocas["n"] == 2:
                 raise PermissionError("arquivo preso")
             return real(src, dst)
 
-        with mock.patch.object(pu.os, "replace", quebra), self.assertRaises(pu.PackageError):
-            self.run_update(FakeHttp())
+        data = make_zip(files={"app/runtime/supervisor.py": "x", "requirements.txt": "nova", "app/b.py": "b"})
+        with mock.patch.object(pu.os, "replace", quebra_na_segunda), self.assertRaises(pu.PackageError):
+            self.run_update(FakeHttp(data=data))
+        self.assertEqual((self.repo / "requirements.txt").read_text(), "versao antiga")  # o já gravado voltou
+        self.assertFalse((self.repo / "app" / "runtime" / "supervisor.py").exists())
+        self.assertFalse((self.repo / "app" / "b.py").exists())
         self.assert_intacta()
         self.assertEqual((self.repo / ".git" / "HEAD").read_text(), "ref: refs/heads/main")
 
@@ -171,7 +175,7 @@ class PackageUpdateTests(unittest.TestCase):
         real = pu.os.replace
 
         def bloqueia_bat(src, dst):
-            if str(src).endswith(".bat") or str(dst).endswith(".bat"):
+            if str(dst).endswith(".bat"):
                 raise PermissionError("EDR")
             return real(src, dst)
 
@@ -179,11 +183,106 @@ class PackageUpdateTests(unittest.TestCase):
         mensagens = []
         with mock.patch.object(pu.os, "replace", bloqueia_bat):
             self.assertEqual(pu.update(self.repo, self.runtime, "https://r", "u", "t", http=FakeHttp(data=data), log=mensagens.append), "atualizado")
-        self.assertTrue((self.repo / "app" / "novo.py").exists() or (self.repo / "app" / "runtime" / "supervisor.py").exists())
-        self.assertFalse((self.repo / "arquivo_antigo.txt").exists())
+        self.assertTrue((self.repo / "app" / "runtime" / "supervisor.py").exists())
         self.assertEqual((self.repo / "iniciar_worker.bat").read_text(), "velho")  # ficou como estava
         self.assertTrue(any("iniciar_worker.bat" in m for m in mensagens))
         self.assertEqual(pu.read_marker(self.runtime)["commit"], COMMIT)
+
+    # ---------------------------------------------------------------- troca por diferença
+    def test_bat_que_nao_existe_nunca_e_criado(self):
+        resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r", "iniciar_worker.bat": "x", "tools/a.cmd": "y"})
+        self.assertFalse((self.repo / "iniciar_worker.bat").exists())
+        self.assertFalse((self.repo / "tools").exists())
+        self.assertEqual(sorted(resultado.not_created), ["iniciar_worker.bat", "tools/a.cmd"])
+
+    def test_bat_que_existe_e_diferente_e_atualizado(self):
+        (self.repo / "configurar.bat").write_text("velho")
+        resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r", "configurar.bat": "novo"})
+        self.assertEqual((self.repo / "configurar.bat").read_text(), "novo")
+        self.assertEqual(resultado.not_created, [])
+
+    def apply(self, files, previous=None):
+        zf = zipfile.ZipFile(io.BytesIO(make_zip(files=files)))
+        return pu.apply_package(self.repo, zf, previous, sleep=lambda s: None)
+
+    def test_arquivo_igual_nao_e_regravado(self):
+        (self.repo / "app" / "igual.py").write_text("x = 1\n")
+        (self.repo / "app" / "muda.py").write_text("antigo\n")
+        gravacoes = []
+        real = pu._write_replacing
+        with mock.patch.object(pu, "_write_replacing", lambda d, b: (gravacoes.append(d.name), real(d, b))[1]):
+            resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r", "app/igual.py": "x = 1\n", "app/muda.py": "novo\n"})
+        self.assertNotIn("igual.py", gravacoes)
+        self.assertIn("muda.py", gravacoes)
+        self.assertEqual((self.repo / "app" / "muda.py").read_text(), "novo\n")
+        self.assertEqual(resultado.same, 1)
+        self.assertEqual(resultado.changed, 4)  # supervisor, requirements, muda, marcador
+
+    def test_igual_so_no_fim_de_linha_nao_e_regravado(self):
+        (self.repo / "app" / "crlf.py").write_bytes(b"a = 1\r\nb = 2\r\n")  # checkout do Git no Windows
+        resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r", "app/crlf.py": "a = 1\nb = 2\n"})
+        self.assertEqual(resultado.same, 1)
+        self.assertEqual((self.repo / "app" / "crlf.py").read_bytes(), b"a = 1\r\nb = 2\r\n")
+
+    def test_binario_so_vale_byte_a_byte(self):
+        (self.repo / "dado.bin").write_bytes(b"\x00a\r\nb")
+        zf_files = {"app/runtime/supervisor.py": "s", "requirements.txt": "r"}
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for n, c in zf_files.items():
+                zf.writestr(n, c)
+            zf.writestr("dado.bin", b"\x00a\nb")
+            zf.writestr(pu.PACKAGE_MARKER, json.dumps({"commit": COMMIT, "commits": 1}))
+        resultado = pu.apply_package(self.repo, zipfile.ZipFile(io.BytesIO(buf.getvalue())), None, sleep=lambda s: None)
+        self.assertEqual((self.repo / "dado.bin").read_bytes(), b"\x00a\nb")
+        self.assertEqual(resultado.same, 0)
+
+    def test_arquivo_que_saiu_do_pacote_e_apagado_so_se_estava_na_lista(self):
+        (self.repo / "app" / "saiu.py").write_text("x")
+        (self.repo / "meu_arquivo_local.txt").write_text("x")
+        resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r"}, previous=["app/saiu.py", "app/ja_nao_existe.py"])
+        self.assertFalse((self.repo / "app" / "saiu.py").exists())
+        self.assertTrue((self.repo / "meu_arquivo_local.txt").exists())
+        self.assertEqual(resultado.removed, 1)
+
+    def test_sem_lista_anterior_nao_apaga_nada(self):
+        resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r"}, previous=None)
+        self.assertTrue((self.repo / "app" / "velho.py").exists())
+        self.assertEqual(resultado.removed, 0)
+
+    def test_segunda_atualizacao_apaga_o_que_a_primeira_trouxe_e_saiu(self):
+        self.run_update(FakeHttp())  # traz app/novo.py
+        self.assertTrue((self.repo / "app" / "novo.py").exists())
+        data = make_zip(OUTRO, files={"app/runtime/supervisor.py": "s2", "requirements.txt": "requests\n"}, commits=8)
+        self.run_update(FakeHttp(commit=OUTRO, data=data))
+        self.assertFalse((self.repo / "app" / "novo.py").exists())
+        self.assertTrue((self.repo / "app" / "velho.py").exists())  # nunca foi do pacote
+
+    def test_falha_ao_apagar_arquivo_velho_nao_desfaz_a_troca(self):
+        (self.repo / "app" / "saiu.py").write_text("x")
+        real = Path.unlink
+
+        def unlink(self_, *a, **k):
+            if self_.name == "saiu.py":
+                raise PermissionError("preso")
+            return real(self_, *a, **k)
+
+        with mock.patch.object(Path, "unlink", unlink):
+            resultado = self.apply({"app/runtime/supervisor.py": "s", "requirements.txt": "r"}, previous=["app/saiu.py"])
+        self.assertTrue((self.repo / "app" / "runtime" / "supervisor.py").exists())
+        self.assertIn("app/saiu.py", resultado.skipped)
+
+    def test_pausa_so_quando_ha_muitos_arquivos(self):
+        pausas = []
+        files = {"app/runtime/supervisor.py": "s", "requirements.txt": "r"}
+        files.update({f"app/m{i}.py": str(i) for i in range(pu.PAUSE_AFTER_FILES + 2)})
+        zf = zipfile.ZipFile(io.BytesIO(make_zip(files=files)))
+        pu.apply_package(self.repo, zf, None, sleep=pausas.append)
+        self.assertGreater(len(pausas), 0)
+        pausas.clear()
+        zf = zipfile.ZipFile(io.BytesIO(make_zip(files={"app/runtime/supervisor.py": "s9", "requirements.txt": "r"})))
+        pu.apply_package(self.repo, zf, None, sleep=pausas.append)
+        self.assertEqual(pausas, [])
 
     # ---------------------------------------------------------------- marcador
     def test_marcador_invalido_e_ignorado(self):
