@@ -8,7 +8,7 @@ O launcher chama este módulo antes de abrir o worker (``python -m app.runtime.p
 
 Código de saída: 0 = código já estava em dia; 10 = código trocado agora; 2 = não deu (chave desligada, Regente fora do ar, hash errado...) e o launcher
 usa o Git como sempre. Nunca deixa a pasta do worker pela metade: o que já foi gravado é desfeito se algo falhar.
-A pasta ``.git`` nunca é tocada.
+A pasta ``.git`` nunca é tocada e só os arquivos diferentes são gravados.
 Os .bat/.cmd que antivírus ou EDR bloquearem ficam como estavam (o launcher Python não os usa).
 Depois de uma troca o launcher espera 30 s antes de abrir o worker (ver launcher.POST_SWAP_WAIT_SECONDS).
 """
